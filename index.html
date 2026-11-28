@@ -1160,7 +1160,7 @@
       if (hintEl) hintEl.textContent = "Tap outside to close";
     }
 
-    /* Persistent Individual Device ID (Isolates playback progress per TV / Phone / Browser) */
+    /* Persistent Individual Device ID & Deep Hardware Model Detection */
     function readCookie(name) {
       const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
       return m ? decodeURIComponent(m[1]) : "";
@@ -1204,17 +1204,35 @@
       return did;
     }
 
-    function getNativeDeviceModel() {
+    function getSyncDeviceModel() {
       try {
         if (window.YStreamNative && typeof window.YStreamNative.getDeviceModel === "function") {
-          return String(window.YStreamNative.getDeviceModel() || "").trim();
+          const m = String(window.YStreamNative.getDeviceModel() || "").trim();
+          if (m) return m;
         }
       } catch (_) {}
+      const ua = navigator.userAgent || "";
+      const match = ua.match(/;\s*([^;()]+?)\s+Build\//);
+      if (match && match[1] && match[1].trim().toUpperCase() !== "K") {
+        return match[1].trim();
+      }
       return "";
     }
 
     const DEVICE_ID = getPersistentDeviceId();
-    const NATIVE_MODEL = getNativeDeviceModel();
+    let RESOLVED_MODEL = getSyncDeviceModel();
+
+    async function resolveHighEntropyModel() {
+      try {
+        if (!RESOLVED_MODEL && navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+          const hints = await navigator.userAgentData.getHighEntropyValues(["model", "platform", "platformVersion"]);
+          if (hints && hints.model && String(hints.model).trim().toUpperCase() !== "K") {
+            RESOLVED_MODEL = String(hints.model).trim();
+            sendDevicePing();
+          }
+        }
+      } catch (_) {}
+    }
 
     function devProgressKey(itemId) {
       return `yp_${DEVICE_ID}_${itemId}`;
@@ -1389,39 +1407,45 @@
     }
 
     /* =========================================================================
-       DEVICE LIVE & PAST ACTIVITY TELEMETRY (Zero CORS Preflight)
+       ZERO-FAIL DEVICE ACTIVITY PING (Works even when tab is in background)
     ========================================================================= */
-    async function sendDeviceHeartbeat() {
-      try {
-        let activity = "idle";
-        let playing = "";
-        if (!isSystemStopped) {
-          if (isLive) {
-            const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
-            if (ch && ch.status === "online") {
-              activity = "live";
-              playing = `#${fmtChNum(ch.num)} ${ch.name}`;
-            }
-          } else if (activeYPlayId) {
-            const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
-            if (item) {
-              activity = "yplay";
-              playing = item.title || "";
-            }
+    function getCurrentDeviceTelemetry() {
+      let activity = "idle";
+      let playing = "";
+      if (!isSystemStopped) {
+        if (isLive) {
+          const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
+          if (ch && ch.status === "online") {
+            activity = "live";
+            playing = `#${fmtChNum(ch.num)} ${ch.name}`;
+          }
+        } else if (activeYPlayId) {
+          const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+          if (item) {
+            activity = "yplay";
+            playing = item.title || "";
           }
         }
+      }
+      return { activity, playing };
+    }
 
+    async function sendDevicePing() {
+      try {
+        const { activity, playing } = getCurrentDeviceTelemetry();
+        const qs = new URLSearchParams({
+          device_id: DEVICE_ID,
+          model: RESOLVED_MODEL,
+          platform: navigator.platform || "",
+          activity,
+          playing,
+          t: String(Date.now()),
+        });
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 4500);
-        const res = await fetch(`${WORKER_URL}/api/device/heartbeat`, {
-          method: "POST",
-          body: JSON.stringify({
-            device_id: DEVICE_ID,
-            native_model: NATIVE_MODEL,
-            platform: navigator.platform || "",
-            activity,
-            playing,
-          }),
+        const tid = setTimeout(() => ctrl.abort(), 5000);
+        const res = await fetch(`${WORKER_URL}/api/device/ping?${qs.toString()}`, {
+          cache: "no-store",
+          keepalive: true,
           signal: ctrl.signal,
         });
         clearTimeout(tid);
@@ -2430,7 +2454,7 @@
       exitScrubMode(true);
     }, { passive: true });
 
-    /* Seek & Per-Device Monotonic Progress Protection (Zero CORS Preflight) */
+    /* Seek & Per-Device Monotonic Progress Protection */
     function getEffectiveDuration() {
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       const itemDur = item && Number(item.duration) > 0 ? Number(item.duration) : 0;
@@ -2456,8 +2480,10 @@
       if (!itemId) return;
       fetch(`${WORKER_URL}/api/yplay/progress`, {
         method: "POST",
+        keepalive: true,
         body: JSON.stringify({
           device_id: DEVICE_ID,
+          model: RESOLVED_MODEL,
           id: itemId,
           position: Math.max(0, Math.floor(posSec)),
           explicit_seek: explicitSeek,
@@ -2802,7 +2828,7 @@
       renderLiveListPane();
       showHud(menuBtn, 4200);
       showLoading(true);
-      sendDeviceHeartbeat();
+      sendDevicePing();
 
       clearTimeout(channelWatchdogTimer);
       channelWatchdogTimer = setTimeout(() => {
@@ -2863,6 +2889,15 @@
       }
     }
 
+    function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
+      const encId = encodeURIComponent(itemId);
+      const devQs = `device_id=${encodeURIComponent(DEVICE_ID)}&model=${encodeURIComponent(RESOLVED_MODEL)}`;
+      if (needsTranscode) {
+        return `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}&${devQs}`;
+      }
+      return `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}?${devQs}`;
+    }
+
     function restartYPlayAt(targetSec, isExplicit = false) {
       if (isSystemStopped) return;
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
@@ -2880,16 +2915,9 @@
       }
 
       showLoading(true);
-      const encId = encodeURIComponent(item.id);
-      if (transcodeMode) {
-        baseOffset = clamped;
-        pendingResumeTime = 0;
-        video.src = `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${baseOffset}&q=${vodQuality}&a=${vodAudioIdx}`;
-      } else {
-        baseOffset = 0;
-        pendingResumeTime = clamped > 2 ? clamped : 0;
-        video.src = `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}`;
-      }
+      baseOffset = transcodeMode ? clamped : 0;
+      pendingResumeTime = (!transcodeMode && clamped > 2) ? clamped : 0;
+      video.src = buildYPlayStreamUrl(item.id, transcodeMode, baseOffset);
       video.load();
       video.playbackRate = currentSpeed;
       safePlayVideo();
@@ -2935,7 +2963,7 @@
       hudSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${qStr} • ${gbStr}`;
       showHud(centerPlayBtn, 4200);
       showLoading(true);
-      sendDeviceHeartbeat();
+      sendDevicePing();
 
       /* Strictly isolated per-device timeline (TV progress never leaks to Phone) */
       const localSaved = Number(safeGetStorage(devProgressKey(item.id), "0"));
@@ -2946,16 +2974,9 @@
       maxConfirmedPos = resumeSec;
       explicitSeekTarget = resumeSec > 0 ? resumeSec : -1;
 
-      const encId = encodeURIComponent(item.id);
-      if (transcodeMode) {
-        baseOffset = resumeSec;
-        pendingResumeTime = 0;
-        video.src = `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${baseOffset}&q=${vodQuality}&a=${vodAudioIdx}`;
-      } else {
-        baseOffset = 0;
-        pendingResumeTime = resumeSec;
-        video.src = `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}`;
-      }
+      baseOffset = transcodeMode ? resumeSec : 0;
+      pendingResumeTime = transcodeMode ? 0 : resumeSec;
+      video.src = buildYPlayStreamUrl(item.id, transcodeMode, baseOffset);
 
       const initDur = Number(item.duration || 0);
       renderProgressVisual(resumeSec, initDur);
@@ -3023,6 +3044,7 @@
       hideLoading();
       clearTimeout(channelWatchdogTimer);
       video.classList.add("has-frame");
+      sendDevicePing();
 
       clearTimeout(unmuteTimer);
       unmuteTimer = setTimeout(() => {
@@ -3504,11 +3526,15 @@
     }
 
     async function fetchChannels(preserveFocus = true) {
-      if (document.visibilityState === "hidden") return;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 6000);
-        const res = await fetch(`${WORKER_URL}/api/channels?t=${Date.now()}`, {
+        const qs = new URLSearchParams({
+          device_id: DEVICE_ID,
+          model: RESOLVED_MODEL,
+          t: String(Date.now()),
+        });
+        const res = await fetch(`${WORKER_URL}/api/channels?${qs.toString()}`, {
           cache: "no-store",
           signal: ctrl.signal,
         });
@@ -3558,17 +3584,18 @@
     }
 
     async function fetchYPlay(preserveDrawerFocus = true) {
-      if (document.visibilityState === "hidden") return;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 8000);
-        const res = await fetch(
-          `${WORKER_URL}/api/yplay/library?device_id=${encodeURIComponent(DEVICE_ID)}&t=${Date.now()}`,
-          {
-            cache: "no-store",
-            signal: ctrl.signal,
-          }
-        );
+        const qs = new URLSearchParams({
+          device_id: DEVICE_ID,
+          model: RESOLVED_MODEL,
+          t: String(Date.now()),
+        });
+        const res = await fetch(`${WORKER_URL}/api/yplay/library?${qs.toString()}`, {
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
         clearTimeout(tid);
         const data = await res.json();
         if (data && typeof data.stopped === "boolean") {
@@ -3628,6 +3655,7 @@
         safeSetStorage(devProgressKey(activeYPlayId), String(floored));
         const beaconPayload = JSON.stringify({
           device_id: DEVICE_ID,
+          model: RESOLVED_MODEL,
           id: activeYPlayId,
           position: floored,
           explicit_seek: false,
@@ -3646,7 +3674,7 @@
       if (document.visibilityState === "visible") {
         shuttingDown = false;
         await resolveDirectTunnel();
-        sendDeviceHeartbeat();
+        sendDevicePing();
         connectSystemEvents();
         if (isSystemStopped) return;
         if (!isLive && activeYPlayId && !video.getAttribute("src")) {
@@ -3662,10 +3690,11 @@
     syncIcons();
     renderLiveListPane();
     renderYPlayListPane();
+    resolveHighEntropyModel();
 
     (async () => {
       await resolveDirectTunnel();
-      sendDeviceHeartbeat();
+      sendDevicePing();
       connectSystemEvents();
       if (!isSystemStopped) {
         await fetchChannels(false);
@@ -3673,15 +3702,23 @@
       }
     })();
 
-    setInterval(sendDeviceHeartbeat, 10000);
+    /* Continuous ping so active playback stays Live even when browser tab is in background */
     setInterval(() => {
-      if (!isSystemStopped) fetchChannels(true);
+      if (document.visibilityState === "visible" || !video.paused) {
+        sendDevicePing();
+      }
+    }, 10000);
+
+    setInterval(() => {
+      if (!isSystemStopped && document.visibilityState === "visible") fetchChannels(true);
     }, 12000);
+
     setInterval(() => {
       if (!isSystemStopped && drawerOpen && drawerTab === "yplay") fetchYPlay(true);
     }, 4500);
+
     setInterval(() => {
-      if (!isSystemStopped) fetchYPlay(true);
+      if (!isSystemStopped && document.visibilityState === "visible") fetchYPlay(true);
     }, 15000);
   </script>
 </body>
