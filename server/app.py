@@ -602,7 +602,7 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
 
 
 # =============================================================================
-# /YStream — LIVE TV CHANNEL MANAGEMENT & STABLE RECOVERY MONITOR
+# /YStream — DEEP STREAM VERIFICATION & STABLE RECOVERY MONITOR
 # =============================================================================
 def get_channels_sorted() -> list[dict]:
     chans = read_json(CHANNELS_FILE, DEFAULT_CHANNELS)
@@ -623,20 +623,50 @@ def fetch_url_text_sync(url: str, timeout: int = 5) -> tuple[int, str]:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         code = getattr(resp, "status", 200)
-        body = resp.read(4096).decode("utf-8", errors="ignore")
+        body = resp.read(8192).decode("utf-8", errors="ignore")
         return code, body
 
 
-def probe_stream_url_sync(url: str) -> str:
+def verify_playable_with_ffprobe_sync(url: str, timeout: int = 8) -> bool:
+    """Runs ffprobe to verify real playable video/audio tracks exist on the stream URL."""
+    try:
+        cmd = [
+            "ffprobe",
+            "-v", "error",
+            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "-rw_timeout", "6000000",
+            "-analyzeduration", "5000000",
+            "-probesize", "5000000",
+            "-show_entries", "stream=codec_type",
+            "-of", "json",
+            url,
+        ]
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)
+        parsed = json.loads(out)
+        streams = parsed.get("streams") or []
+        return any(isinstance(s, dict) and s.get("codec_type") in ("video", "audio") for s in streams)
+    except Exception:
+        return False
+
+
+def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
+    """
+    Strict playability verification:
+    - Rejects unplayable DRM/encrypted MPD streams when no ClearKey is configured.
+    - Verifies HLS child variant playlists + real media segment readability via ffprobe.
+    """
     if not url or "offline.ystream.local" in url:
         return "offline"
     try:
         code, sample = fetch_url_text_sync(url, timeout=5)
         if code < 200 or code >= 400:
             return "offline"
+
         low_u = url.lower()
         if ".m3u8" in low_u:
             if "#EXTM3U" not in sample:
+                return "offline"
+            if "#EXT-X-KEY" in sample and "METHOD=NONE" not in sample and not has_drm_keys:
                 return "offline"
             for line in sample.splitlines():
                 ln = line.strip()
@@ -646,11 +676,22 @@ def probe_stream_url_sync(url: str) -> str:
                         c_code, c_body = fetch_url_text_sync(child_url, timeout=5)
                         if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body:
                             return "offline"
+                        if "#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys:
+                            return "offline"
                     break
-            return "online"
+            return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
+
         if ".mpd" in low_u:
-            return "online" if ("<MPD" in sample or "urn:mpeg:dash" in sample) else "offline"
-        return "online" if len(sample) > 0 else "offline"
+            if "<MPD" not in sample and "urn:mpeg:dash" not in sample:
+                return "offline"
+            # Encrypted DASH stream without ClearKey credentials cannot play in browser/TV
+            if "contentprotection" in sample.lower() and not has_drm_keys:
+                return "offline"
+            if has_drm_keys:
+                return "online"
+            return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
+
+        return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
     except urllib.error.HTTPError as e:
         if e.code == 403:
             return "geo_blocked"
@@ -679,7 +720,14 @@ async def live_check_channels(manual_refresh: bool = False):
         return
 
     results = await asyncio.gather(
-        *(asyncio.to_thread(probe_stream_url_sync, c.get("url", "")) for c in targets),
+        *(
+            asyncio.to_thread(
+                probe_stream_url_sync,
+                c.get("url", ""),
+                bool(c.get("kid") and c.get("key")),
+            )
+            for c in targets
+        ),
         return_exceptions=True,
     )
 
@@ -772,7 +820,7 @@ def make_channel_obj(num: int, name: str, url: str, logo: str) -> dict:
         "type": stype,
         "url": url,
         "logo": logo,
-        "status": "online",
+        "status": "offline",
         "client_failed": False,
         "failed_at": 0,
     }
@@ -1583,15 +1631,23 @@ async def on_interactive_input(_, msg: Message):
                 return
             next_num = max([int(c.get("num") or 0) for c in chans], default=0) + 1
             new_ch = make_channel_obj(next_num, name, url, logo)
-            probe_res = await asyncio.to_thread(probe_stream_url_sync, url)
-            new_ch["status"] = "offline" if probe_res == "offline" else "online"
+            probe_res = await asyncio.to_thread(probe_stream_url_sync, url, False)
+            is_working = probe_res == "online"
+            new_ch["status"] = "online" if is_working else "offline"
+            new_ch["client_failed"] = not is_working
+            new_ch["failed_at"] = 0 if is_working else int(time.time())
             chans.append(new_ch)
             write_json(CHANNELS_FILE, chans)
             broadcast_event("channels")
             bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_ystream_dashboard()
+            status_note = (
+                f"✅ <b>Channel #{next_num} ({html.escape(name)}) added (🟢 Working)!</b>"
+                if is_working
+                else f"⚠️ <b>Channel #{next_num} ({html.escape(name)}) added as 🔴 Offline</b> (stream unplayable or DRM-locked)."
+            )
             await msg.reply_text(
-                f"✅ <b>Channel #{next_num} ({html.escape(name)}) added!</b>\n\n{dash_txt}",
+                f"{status_note}\n\n{dash_txt}",
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=dash_kb,
             )
@@ -1684,22 +1740,33 @@ async def on_interactive_input(_, msg: Message):
                     )
                     return
 
+            if ch.get("url", "").strip() != url:
+                ch.pop("kid", None)
+                ch.pop("key", None)
+
             ch["name"] = name
             ch["url"] = url
             ch["logo"] = logo
             ch["type"] = "dash" if ".mpd" in url.lower() else "hls"
             ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
-            ch["client_failed"] = False
-            ch["failed_at"] = 0
-            probe_res = await asyncio.to_thread(probe_stream_url_sync, url)
-            ch["status"] = "offline" if probe_res == "offline" else "online"
+            has_keys = bool(ch.get("kid") and ch.get("key"))
+            probe_res = await asyncio.to_thread(probe_stream_url_sync, url, has_keys)
+            is_working = probe_res == "online"
+            ch["status"] = "online" if is_working else "offline"
+            ch["client_failed"] = not is_working
+            ch["failed_at"] = 0 if is_working else int(time.time())
 
             write_json(CHANNELS_FILE, chans)
             broadcast_event("channels")
             bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_ystream_dashboard()
+            update_note = (
+                f"✅ <b>Channel #{target_num} updated (🟢 Working)!</b>"
+                if is_working
+                else f"⚠️ <b>Channel #{target_num} updated as 🔴 Offline</b> (stream unplayable or DRM-locked)."
+            )
             await msg.reply_text(
-                f"✅ <b>Channel #{target_num} updated successfully!</b>\n\n{dash_txt}",
+                f"{update_note}\n\n{dash_txt}",
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=dash_kb,
             )
