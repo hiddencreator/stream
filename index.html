@@ -1390,6 +1390,7 @@
     let isSystemStopped = false;
     let shutdownSnapshot = null;
     let eventSource = null;
+    let offlineBeaconSent = false;
 
     function getOnlineChannels() {
       return allChannels.filter((c) => c.status === "online");
@@ -1407,38 +1408,44 @@
     }
 
     /* =========================================================================
-       ZERO-FAIL DEVICE ACTIVITY PING (Works even when tab is in background)
+       ZERO-FAIL DEVICE TELEMETRY & INSTANT TAB-CLOSE OFFLINE BEACON
     ========================================================================= */
     function getCurrentDeviceTelemetry() {
       let activity = "idle";
       let playing = "";
+      let num = 0;
       if (!isSystemStopped) {
         if (isLive) {
           const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
           if (ch && ch.status === "online") {
             activity = "live";
             playing = `#${fmtChNum(ch.num)} ${ch.name}`;
+            num = Number(ch.num) || 0;
           }
         } else if (activeYPlayId) {
-          const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
-          if (item) {
+          const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
+          if (idx >= 0) {
+            const item = yplayItems[idx];
             activity = "yplay";
             playing = item.title || "";
+            num = idx + 1;
           }
         }
       }
-      return { activity, playing };
+      return { activity, playing, num };
     }
 
     async function sendDevicePing() {
       try {
-        const { activity, playing } = getCurrentDeviceTelemetry();
+        offlineBeaconSent = false;
+        const { activity, playing, num } = getCurrentDeviceTelemetry();
         const qs = new URLSearchParams({
           device_id: DEVICE_ID,
           model: RESOLVED_MODEL,
           platform: navigator.platform || "",
           activity,
           playing,
+          num: String(num),
           t: String(Date.now()),
         });
         const ctrl = new AbortController();
@@ -1454,6 +1461,23 @@
           await applySystemStopped(data.stopped);
         }
       } catch (_) {}
+    }
+
+    function notifyDeviceOffline() {
+      if (offlineBeaconSent) return;
+      offlineBeaconSent = true;
+      const url = `${WORKER_URL}/api/device/offline?device_id=${encodeURIComponent(DEVICE_ID)}`;
+      let sent = false;
+      try {
+        if (navigator.sendBeacon) {
+          sent = navigator.sendBeacon(url, "");
+        }
+      } catch (_) {}
+      if (!sent) {
+        try {
+          fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+        } catch (_) {}
+      }
     }
 
     /* =========================================================================
@@ -3648,7 +3672,7 @@
       return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
     }
 
-    window.addEventListener("pagehide", () => {
+    function handlePageUnload() {
       shuttingDown = true;
       if (!isLive && activeYPlayId && maxConfirmedPos > 2) {
         const floored = Math.floor(maxConfirmedPos);
@@ -3665,14 +3689,24 @@
           syncProgressToServer(activeYPlayId, floored, false, false);
         }
       }
+      notifyDeviceOffline();
       video.pause();
       video.removeAttribute("src");
       video.load();
+    }
+
+    window.addEventListener("pagehide", handlePageUnload);
+    window.addEventListener("beforeunload", handlePageUnload);
+    window.addEventListener("pageshow", () => {
+      shuttingDown = false;
+      offlineBeaconSent = false;
+      sendDevicePing();
     });
 
     document.addEventListener("visibilitychange", async () => {
       if (document.visibilityState === "visible") {
         shuttingDown = false;
+        offlineBeaconSent = false;
         await resolveDirectTunnel();
         sendDevicePing();
         connectSystemEvents();
@@ -3702,24 +3736,24 @@
       }
     })();
 
-    /* Continuous ping so active playback stays Live even when browser tab is in background */
+    /* Lightweight 15s heartbeat only while actively visible or playing */
     setInterval(() => {
       if (document.visibilityState === "visible" || !video.paused) {
         sendDevicePing();
       }
-    }, 10000);
+    }, 15000);
 
     setInterval(() => {
       if (!isSystemStopped && document.visibilityState === "visible") fetchChannels(true);
-    }, 12000);
+    }, 15000);
 
     setInterval(() => {
       if (!isSystemStopped && drawerOpen && drawerTab === "yplay") fetchYPlay(true);
-    }, 4500);
+    }, 5000);
 
     setInterval(() => {
       if (!isSystemStopped && document.visibilityState === "visible") fetchYPlay(true);
-    }, 15000);
+    }, 18000);
   </script>
 </body>
 </html>
