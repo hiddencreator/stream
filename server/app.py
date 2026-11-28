@@ -49,7 +49,7 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB cap
-DEVICE_ONLINE_TTL = 35  # seconds before device is marked offline
+DEVICE_ONLINE_TTL = 28  # fallback timeout if tab crashes without firing unload beacon
 CLIENT_FAIL_COOLDOWN = 600  # 10 min cooldown before re-probing a client-failed channel
 START_TIME = time.time()
 
@@ -346,11 +346,11 @@ def truncate_text(text: str, max_len: int) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(s) <= max_len:
         return s
-    return s[: max_len - 3].rstrip() + "..."
+    return s[: max_len - 2].rstrip() + ".."
 
 
 # =============================================================================
-# DEVICE DETECTION & LIVE ACTIVITY TRACKING
+# DEVICE DETECTION & INSTANT LIVE / OFFLINE TRACKING
 # =============================================================================
 def classify_device_type(device_id: str, user_agent: str, native_model: str = "") -> str:
     did = str(device_id or "").lower()
@@ -443,6 +443,7 @@ def record_device_activity(
     platform: str = "",
     activity: Optional[str] = None,
     playing: Optional[str] = None,
+    media_num: Optional[int] = None,
 ) -> Optional[dict]:
     clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
     if len(clean_id) < 6:
@@ -458,6 +459,7 @@ def record_device_activity(
     ua_clean = str(user_agent or "").strip()
     model_clean = str(client_model or "").strip()
     plat_clean = str(platform or "").strip()
+    num_clean = max(0, int(media_num or 0)) if media_num is not None else 0
 
     if not isinstance(rec, dict):
         detected_name = detect_device_name(ua_clean, model_clean, plat_clean, clean_id)
@@ -469,7 +471,9 @@ def record_device_activity(
             "client_model": model_clean[:60],
             "created_at": int(now),
             "last_seen": now,
+            "explicit_offline": False,
             "activity": activity if activity in ("live", "yplay", "idle") else "idle",
+            "media_num": num_clean,
             "playing": truncate_text(playing, 64) if playing else "",
         }
     else:
@@ -494,14 +498,34 @@ def record_device_activity(
             rec["device_type"] = classify_device_type(clean_id, rec.get("user_agent", ua_clean), rec.get("client_model", model_clean))
 
         rec["last_seen"] = now
+        rec["explicit_offline"] = False
         if activity in ("live", "yplay", "idle"):
             rec["activity"] = activity
+        if media_num is not None and num_clean > 0:
+            rec["media_num"] = num_clean
         if playing is not None and str(playing).strip():
             rec["playing"] = truncate_text(str(playing), 64)
 
     raw_devs[clean_id] = rec
     write_json(DEVICES_FILE, raw_devs)
     return rec
+
+
+def mark_device_offline_now(device_id: str) -> bool:
+    clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
+    if len(clean_id) < 6:
+        return False
+    raw_devs = read_json(DEVICES_FILE, {})
+    if not isinstance(raw_devs, dict):
+        return False
+    rec = raw_devs.get(clean_id)
+    if not isinstance(rec, dict):
+        return False
+    rec["explicit_offline"] = True
+    rec["last_seen"] = time.time()
+    raw_devs[clean_id] = rec
+    write_json(DEVICES_FILE, raw_devs)
+    return True
 
 
 def get_devices_ordered() -> list[dict]:
@@ -527,7 +551,8 @@ def get_devices_ordered() -> list[dict]:
                 d.get("device_id", ""),
             )
         last_seen = float(d.get("last_seen") or 0)
-        d["is_online"] = (now - last_seen) <= DEVICE_ONLINE_TTL
+        is_explicit_off = bool(d.get("explicit_offline", False))
+        d["is_online"] = (not is_explicit_off) and ((now - last_seen) <= DEVICE_ONLINE_TTL)
     return items
 
 
@@ -542,8 +567,7 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
 
     lines = [
         "<b>📱 Device Management</b>",
-        f"Total Devices: <code>{total}</code>  |  Live Now: <code>{active_cnt}</code>",
-        f"Updated: <code>{fmt_clock_now()}</code>\n",
+        f"Total: <code>{total}</code>  |  Online: <code>{active_cnt}</code>  |  <code>{fmt_clock_now()}</code>\n",
     ]
 
     if not devices:
@@ -552,29 +576,19 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
             [InlineKeyboardButton("🔄 Refresh", callback_data="dev:refresh")]
         ])
 
-    table_rows = ["No.  Device Name            Activity", "------------------------------------------"]
+    table_rows = [
+        "No. | Device Name     | St | Md | #",
+        "----+-----------------+----+----+---",
+    ]
     for d in devices:
-        num_str = str(d.get("num", 0)).ljust(4)
-        name_str = truncate_text(d.get("name") or "Smart TV / Web", 21).ljust(22)
-        playing = truncate_text(d.get("playing") or "", 30)
-        if not d.get("is_online"):
-            last_str = fmt_ago(float(d.get("last_seen") or 0))
-            act_line = f"Offline ({last_str})"
-            sub_line = f"     Last Watched: {playing}" if playing else ""
-        else:
-            act = d.get("activity") or "idle"
-            if act == "live":
-                act_line = "📺 Live TV"
-                sub_line = f"     Currently Playing: {playing}" if playing else ""
-            elif act == "yplay":
-                act_line = "🎬 YPlay"
-                sub_line = f"     Currently Playing: {playing}" if playing else ""
-            else:
-                act_line = "🟢 Online"
-                sub_line = ""
-        table_rows.append(f"{num_str} {name_str} {act_line}")
-        if sub_line:
-            table_rows.append(sub_line)
+        num_str = str(d.get("num", 0)).ljust(3)
+        name_str = truncate_text(d.get("name") or "Smart TV / Web", 15).ljust(15)
+        st_icon = "🟢" if d.get("is_online") else "🔴"
+        act = d.get("activity") or "idle"
+        md_icon = "🎬" if act == "yplay" else ("📺" if act == "live" else "💤")
+        m_num = int(d.get("media_num") or 0)
+        m_str = str(m_num) if m_num > 0 else "-"
+        table_rows.append(f"{num_str} | {name_str} | {st_icon} | {md_icon} | {m_str}")
 
     lines.append(f"<pre>{html.escape(chr(10).join(table_rows))}</pre>")
     kb = InlineKeyboardMarkup([
@@ -1751,16 +1765,22 @@ async def on_interactive_input(_, msg: Message):
                 return
             bot_dialog_state.pop(uid, None)
             act = dev.get("activity") or "idle"
-            act_label = "Live TV" if act == "live" else ("YPlay" if act == "yplay" else "Idle")
+            m_num = int(dev.get("media_num") or 0)
+            if act == "live":
+                act_label = f"📺 Live TV (#{m_num})" if m_num > 0 else "📺 Live TV"
+            elif act == "yplay":
+                act_label = f"🎬 YPlay (#{m_num})" if m_num > 0 else "🎬 YPlay"
+            else:
+                act_label = "💤 Idle"
             is_live_now = bool(dev.get("is_online"))
-            play_label = "Currently Playing" if is_live_now else "Last Watched"
+            play_label = "Playing Now" if is_live_now else "Last Watched"
             info_lines = [
                 f"Device Number  : #{dev.get('num')}",
                 f"Device Name    : {dev.get('name')}",
                 f"Device Type    : {dev.get('device_type') or classify_device_type(dev.get('device_id', ''), dev.get('user_agent', ''))}",
                 f"Device ID      : {dev.get('device_id')}",
-                f"Status         : {'Live Now 🟢' if is_live_now else 'Offline'}",
-                f"Activity       : {act_label}",
+                f"Status         : {'Online 🟢' if is_live_now else 'Offline 🔴'}",
+                f"Mode           : {act_label}",
                 f"{play_label.ljust(14)} : {dev.get('playing') or 'None'}",
                 f"First Visited  : {fmt_ist_full(float(dev.get('created_at') or 0))}",
                 f"Last Active    : {fmt_ist_full(float(dev.get('last_seen') or 0))} ({fmt_ago(float(dev.get('last_seen') or 0))})",
@@ -2010,7 +2030,7 @@ async def api_events(request: Request):
     )
 
 
-# --- Zero-Fail Device Activity Endpoints (Both GET /ping and POST /heartbeat) ---
+# --- Instant Online / Offline Device Tracking Endpoints ---
 @app.get("/api/device/ping")
 async def device_ping(
     request: Request,
@@ -2019,6 +2039,7 @@ async def device_ping(
     platform: str = "",
     activity: str = "idle",
     playing: str = "",
+    num: int = 0,
 ):
     ua = str(request.headers.get("user-agent") or "")
     rec = record_device_activity(
@@ -2028,12 +2049,28 @@ async def device_ping(
         platform=platform,
         activity=activity,
         playing=playing,
+        media_num=num,
     )
     return {
         "ok": bool(rec),
         "stopped": SYSTEM_STOPPED,
         "name": rec.get("name") if rec else "",
     }
+
+
+@app.api_route("/api/device/offline", methods=["GET", "POST"])
+async def device_offline(request: Request, device_id: str = ""):
+    raw_id = device_id
+    if not raw_id:
+        try:
+            raw_body = await request.body()
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            if isinstance(body, dict):
+                raw_id = str(body.get("device_id") or "")
+        except Exception:
+            pass
+    ok = mark_device_offline_now(raw_id)
+    return {"ok": ok}
 
 
 @app.post("/api/device/heartbeat")
@@ -2052,6 +2089,7 @@ async def device_heartbeat(request: Request):
     platform = str(body.get("platform") or request.query_params.get("platform") or "")
     activity = str(body.get("activity") or request.query_params.get("activity") or "idle")
     playing = str(body.get("playing") or request.query_params.get("playing") or "")
+    num = int(body.get("num") or request.query_params.get("num") or 0)
 
     rec = record_device_activity(
         device_id=raw_id,
@@ -2060,6 +2098,7 @@ async def device_heartbeat(request: Request):
         platform=platform,
         activity=activity,
         playing=playing,
+        media_num=num,
     )
     return {
         "ok": bool(rec),
@@ -2147,17 +2186,17 @@ async def yplay_save_progress(request: Request):
     explicit_seek = bool(body.get("explicit_seek", False))
     completed = bool(body.get("completed", False))
 
-    _, item = find_yplay_item(item_id)
-    if not item:
+    idx, item = find_yplay_item(item_id)
+    if not item or idx is None:
         return {"ok": False}
 
-    # Keep device live telemetry updated while saving playback progress
     record_device_activity(
         device_id=clean_did,
         user_agent=str(request.headers.get("user-agent") or ""),
         client_model=str(body.get("model") or ""),
         activity="yplay",
         playing=str(item.get("title") or ""),
+        media_num=idx + 1,
     )
 
     prog_all = read_json(PROGRESS_FILE, {})
@@ -2191,8 +2230,8 @@ async def yplay_stream(item_ref: str, request: Request, device_id: str = "", mod
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
-    _, item = find_yplay_item(item_ref)
-    if not item:
+    idx, item = find_yplay_item(item_ref)
+    if not item or idx is None:
         raise HTTPException(status_code=404, detail="Movie not found in YPlay queue")
 
     if device_id and request.method == "GET":
@@ -2202,6 +2241,7 @@ async def yplay_stream(item_ref: str, request: Request, device_id: str = "", mod
             client_model=model,
             activity="yplay",
             playing=str(item.get("title") or ""),
+            media_num=idx + 1,
         )
 
     item_id = item["id"]
@@ -2344,8 +2384,8 @@ async def yplay_play_stream(
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
-    _, item = find_yplay_item(item_ref)
-    if not item:
+    idx, item = find_yplay_item(item_ref)
+    if not item or idx is None:
         raise HTTPException(status_code=404, detail="Movie not found")
 
     if request.method == "HEAD":
@@ -2358,6 +2398,7 @@ async def yplay_play_stream(
             client_model=model,
             activity="yplay",
             playing=str(item.get("title") or ""),
+            media_num=idx + 1,
         )
 
     item_id = item["id"]
