@@ -1365,6 +1365,7 @@
     let allChannels = [];
     let channelsSig = "";
     let activeChannelNum = 0;
+    let activeChannelStreamSig = "";
     let channelErrorReported = false;
     let countdownTimer = null;
     let channelWatchdogTimer = null;
@@ -2804,6 +2805,7 @@
       playSessionId++;
       isZapping = true;
       activeChannelNum = Number(nextCh.num);
+      activeChannelStreamSig = `${nextCh.url}|${nextCh.kid || ""}|${nextCh.key || ""}`;
       dishNum.textContent = fmtChNum(nextCh.num);
       dishName.textContent = nextCh.name;
       liveAvailableHeights = [];
@@ -2831,6 +2833,7 @@
 
       if (resetErrorFlag) channelErrorReported = false;
       activeChannelNum = Number(ch.num);
+      activeChannelStreamSig = `${ch.url}|${ch.kid || ""}|${ch.key || ""}`;
       activeYPlayId = "";
       activeYPlayIdx = -1;
       dishNum.textContent = fmtChNum(ch.num);
@@ -2964,6 +2967,7 @@
       if (session !== playSessionId || isSystemStopped) return;
 
       activeChannelNum = 0;
+      activeChannelStreamSig = "";
       activeYPlayId = String(item.id);
       activeYPlayIdx = idx;
       errorRetries = 0;
@@ -3568,7 +3572,7 @@
           await applySystemStopped(data.stopped);
         }
         const nextList = Array.isArray(data.channels) ? data.channels : [];
-        const sig = JSON.stringify(nextList.map((c) => [c.num, c.name, c.url, c.logo, c.status]));
+        const sig = JSON.stringify(nextList.map((c) => [c.num, c.name, c.url, c.logo, c.status, c.kid || "", c.key || ""]));
         if (sig !== channelsSig) {
           const prevFocusedNum = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "live" && document.activeElement?.dataset?.num !== undefined)
             ? Number(document.activeElement.dataset.num)
@@ -3601,6 +3605,10 @@
             } else {
               dishNum.textContent = fmtChNum(curCh.num);
               dishName.textContent = curCh.name;
+              const nextStreamSig = `${curCh.url}|${curCh.kid || ""}|${curCh.key || ""}`;
+              if (activeChannelStreamSig && nextStreamSig !== activeChannelStreamSig) {
+                playChannel(curCh, true, true);
+              }
             }
           }
         }
