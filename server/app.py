@@ -11,7 +11,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -602,7 +602,7 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
 
 
 # =============================================================================
-# /YStream — DEEP STREAM VERIFICATION & STABLE RECOVERY MONITOR
+# /YStream — DEEP STREAM VERIFICATION, CLEARKEY DRM & RECOVERY MONITOR
 # =============================================================================
 def get_channels_sorted() -> list[dict]:
     chans = read_json(CHANNELS_FILE, DEFAULT_CHANNELS)
@@ -628,7 +628,6 @@ def fetch_url_text_sync(url: str, timeout: int = 5) -> tuple[int, str]:
 
 
 def verify_playable_with_ffprobe_sync(url: str, timeout: int = 8) -> bool:
-    """Runs ffprobe to verify real playable video/audio tracks exist on the stream URL."""
     try:
         cmd = [
             "ffprobe",
@@ -650,11 +649,6 @@ def verify_playable_with_ffprobe_sync(url: str, timeout: int = 8) -> bool:
 
 
 def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
-    """
-    Strict playability verification:
-    - Rejects unplayable DRM/encrypted MPD streams when no ClearKey is configured.
-    - Verifies HLS child variant playlists + real media segment readability via ffprobe.
-    """
     if not url or "offline.ystream.local" in url:
         return "offline"
     try:
@@ -684,7 +678,6 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
         if ".mpd" in low_u:
             if "<MPD" not in sample and "urn:mpeg:dash" not in sample:
                 return "offline"
-            # Encrypted DASH stream without ClearKey credentials cannot play in browser/TV
             if "contentprotection" in sample.lower() and not has_drm_keys:
                 return "offline"
             if has_drm_keys:
@@ -783,15 +776,26 @@ def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
     return txt, kb
 
 
-def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str, str, str]]]:
+def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str, str, str, str, str]]]:
+    """
+    Supports:
+    - 3 lines: Name / Stream URL (or playermpd.html?mpd=...&keyId=...&key=...) / logo.webp
+    - 5 lines: Name / Stream URL / logo.webp / ClearKey kid (32-hex) / ClearKey key (32-hex)
+    """
     lines = [ln.strip() for ln in (raw_text or "").strip().splitlines() if ln.strip()]
-    if len(lines) != 3:
+    if len(lines) not in (3, 5):
         return False, (
-            "❌ <b>Invalid Format!</b>\nPlease send exact 3 lines:\n"
-            "<code>Channel Name\nLive Stream Link\nlogoname.webp</code>"
+            "❌ <b>Invalid Format!</b>\n"
+            "Send <b>3 lines</b> (normal stream):\n"
+            "<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\n"
+            "Or <b>5 lines</b> (ClearKey DRM stream):\n"
+            "<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId (32 hex)\nkey (32 hex)</code>"
         ), None
 
-    name, url, logo = lines
+    name, url, logo = lines[0], lines[1], lines[2]
+    kid = lines[3].strip().lower() if len(lines) == 5 else ""
+    key = lines[4].strip().lower() if len(lines) == 5 else ""
+
     if len(name) < 2 or len(name) > 40:
         return False, "❌ <b>Invalid Channel Name:</b> Must be between 2 and 40 characters.", None
 
@@ -799,19 +803,43 @@ def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str
     if parsed.scheme not in ("http", "https") or not parsed.netloc or " " in url:
         return False, "❌ <b>Invalid Stream Link:</b> Must be a valid <code>http://</code> or <code>https://</code> URL.", None
 
+    # Auto-extract mpd, keyId, and key if user pasted a player wrapper URL (?mpd=...&keyId=...&key=...)
+    qs = parse_qs(parsed.query)
+    if "mpd" in qs and qs["mpd"]:
+        extracted_mpd = qs["mpd"][0].rstrip("?&").strip()
+        if extracted_mpd.startswith(("http://", "https://")):
+            url = extracted_mpd
+            parsed = urlparse(url)
+        if not kid:
+            raw_kid = (qs.get("keyId") or qs.get("kid") or [""])[0].strip().lower()
+            if raw_kid:
+                kid = raw_kid
+        if not key:
+            raw_key = (qs.get("key") or [""])[0].strip().lower()
+            if raw_key:
+                key = raw_key
+
     logo_clean = logo.replace("assets/", "").strip()
     if not re.match(r"^[a-zA-Z0-9._-]+\.webp$", logo_clean, re.IGNORECASE):
         return False, "❌ <b>Invalid Logo Name:</b> Must end with <code>.webp</code> (example: <code>suntv.webp</code>).", None
 
-    return True, "", (name, url, logo_clean)
+    if (kid and not key) or (key and not kid):
+        return False, "❌ <b>Incomplete ClearKey DRM:</b> Provide both <code>keyId</code> and <code>key</code>.", None
+
+    if kid and key:
+        if not re.match(r"^[0-9a-f]{32}$", kid) or not re.match(r"^[0-9a-f]{32}$", key):
+            return False, "❌ <b>Invalid ClearKey Format:</b> Both <code>keyId</code> and <code>key</code> must be 32-character hex strings.", None
+
+    return True, "", (name, url, logo_clean, kid, key)
 
 
-def make_channel_obj(num: int, name: str, url: str, logo: str) -> dict:
+def make_channel_obj(num: int, name: str, url: str, logo: str, kid: str = "", key: str = "") -> dict:
     palette = ["#d92323", "#c2410c", "#6d28d9", "#be185d", "#0f766e", "#1d4ed8", "#047857", "#7e22ce", "#0369a1"]
     short = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{num}"
     cid = f"ch_{num}_{re.sub(r'[^a-z0-9]', '', name.lower())[:12]}"
-    stype = "dash" if ".mpd" in url.lower() else "hls"
-    return {
+    has_keys = bool(kid and key)
+    stype = "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls")
+    obj = {
         "num": int(num),
         "id": cid,
         "short": short,
@@ -824,6 +852,10 @@ def make_channel_obj(num: int, name: str, url: str, logo: str) -> dict:
         "client_failed": False,
         "failed_at": 0,
     }
+    if has_keys:
+        obj["kid"] = kid
+        obj["key"] = key
+    return obj
 
 
 async def mark_channel_status(num: int, new_status: str, notify: bool = True, from_client: bool = False):
@@ -1621,7 +1653,7 @@ async def on_interactive_input(_, msg: Message):
             if not ok or not parsed:
                 await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML)
                 return
-            name, url, logo = parsed
+            name, url, logo, kid, key = parsed
             chans = get_channels_sorted()
             if any(c.get("name", "").strip().lower() == name.lower() or c.get("url", "").strip() == url for c in chans):
                 await msg.reply_text(
@@ -1630,8 +1662,9 @@ async def on_interactive_input(_, msg: Message):
                 )
                 return
             next_num = max([int(c.get("num") or 0) for c in chans], default=0) + 1
-            new_ch = make_channel_obj(next_num, name, url, logo)
-            probe_res = await asyncio.to_thread(probe_stream_url_sync, url, False)
+            new_ch = make_channel_obj(next_num, name, url, logo, kid, key)
+            has_keys = bool(kid and key)
+            probe_res = await asyncio.to_thread(probe_stream_url_sync, url, has_keys)
             is_working = probe_res == "online"
             new_ch["status"] = "online" if is_working else "offline"
             new_ch["client_failed"] = not is_working
@@ -1644,7 +1677,7 @@ async def on_interactive_input(_, msg: Message):
             status_note = (
                 f"✅ <b>Channel #{next_num} ({html.escape(name)}) added (🟢 Working)!</b>"
                 if is_working
-                else f"⚠️ <b>Channel #{next_num} ({html.escape(name)}) added as 🔴 Offline</b> (stream unplayable or DRM-locked)."
+                else f"⚠️ <b>Channel #{next_num} ({html.escape(name)}) added as 🔴 Offline</b> (stream unplayable or missing DRM keys)."
             )
             await msg.reply_text(
                 f"{status_note}\n\n{dash_txt}",
@@ -1696,22 +1729,25 @@ async def on_interactive_input(_, msg: Message):
                 await msg.reply_text(f"❌ Channel number <code>{target_num}</code> does not exist.", parse_mode=enums.ParseMode.HTML)
                 return
             bot_dialog_state[uid] = {"mode": "ys_edit_data", "num": target_num}
-            cur_block = f"{ch.get('name')}\n{ch.get('url')}\n{ch.get('logo')}"
+            if ch.get("kid") and ch.get("key"):
+                cur_block = f"{ch.get('name')}\n{ch.get('url')}\n{ch.get('logo')}\n{ch.get('kid')}\n{ch.get('key')}"
+            else:
+                cur_block = f"{ch.get('name')}\n{ch.get('url')}\n{ch.get('logo')}"
             await msg.reply_text(
                 f"<b>Editing Channel #{target_num}</b>\nCurrent details:\n<pre>{html.escape(cur_block)}</pre>\n\n"
-                f"Send the updated details in the exact 3-line format:",
+                f"Send updated details (3 lines, or 5 lines with <code>keyId</code> &amp; <code>key</code> for ClearKey DRM):",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
 
-        # --- /YStream -> Edit Step 2 (Submit 3 Lines) ---
+        # --- /YStream -> Edit Step 2 (Submit 3 or 5 Lines) ---
         if mode == "ys_edit_data":
             target_num = int(st.get("num") or 0)
             ok, err_msg, parsed = validate_channel_lines(text)
             if not ok or not parsed:
                 await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML)
                 return
-            name, url, logo = parsed
+            name, url, logo, kid, key = parsed
             chans = get_channels_sorted()
             ch = next((c for c in chans if int(c.get("num") or 0) == target_num), None)
             if not ch:
@@ -1723,6 +1759,8 @@ async def on_interactive_input(_, msg: Message):
                 ch.get("name", "").strip() == name
                 and ch.get("url", "").strip() == url
                 and ch.get("logo", "").strip() == logo
+                and ch.get("kid", "").strip() == kid
+                and ch.get("key", "").strip() == key
             ):
                 await msg.reply_text(
                     "⚠️ <b>Duplicate Data Detected</b>\nThe submitted details are identical to the already saved channel details.",
@@ -1740,16 +1778,19 @@ async def on_interactive_input(_, msg: Message):
                     )
                     return
 
-            if ch.get("url", "").strip() != url:
-                ch.pop("kid", None)
-                ch.pop("key", None)
-
+            has_keys = bool(kid and key)
             ch["name"] = name
             ch["url"] = url
             ch["logo"] = logo
-            ch["type"] = "dash" if ".mpd" in url.lower() else "hls"
+            ch["type"] = "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls")
             ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
-            has_keys = bool(ch.get("kid") and ch.get("key"))
+            if has_keys:
+                ch["kid"] = kid
+                ch["key"] = key
+            else:
+                ch.pop("kid", None)
+                ch.pop("key", None)
+
             probe_res = await asyncio.to_thread(probe_stream_url_sync, url, has_keys)
             is_working = probe_res == "online"
             ch["status"] = "online" if is_working else "offline"
@@ -1763,7 +1804,7 @@ async def on_interactive_input(_, msg: Message):
             update_note = (
                 f"✅ <b>Channel #{target_num} updated (🟢 Working)!</b>"
                 if is_working
-                else f"⚠️ <b>Channel #{target_num} updated as 🔴 Offline</b> (stream unplayable or DRM-locked)."
+                else f"⚠️ <b>Channel #{target_num} updated as 🔴 Offline</b> (stream unplayable or missing DRM keys)."
             )
             await msg.reply_text(
                 f"{update_note}\n\n{dash_txt}",
@@ -1910,8 +1951,11 @@ async def on_callback(_, cq: CallbackQuery):
             await cq.answer()
             bot_dialog_state[uid] = {"mode": "ys_add"}
             await cq.message.reply_text(
-                "<b>Add Live TV Channel</b>\nSend channel details in exact 3-line format:\n\n"
-                "<code>Channel Name\nLive Stream Link\nlogoname.webp</code>",
+                "<b>Add Live TV Channel</b>\n"
+                "Send <b>3 lines</b>:\n"
+                "<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\n"
+                "Or <b>5 lines</b> for ClearKey DRM streams:\n"
+                "<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId\nkey</code>",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
