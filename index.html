@@ -42,6 +42,11 @@
       display: none !important;
     }
 
+    /* Strictly block mobile fullscreen button on all TVs & Desktops */
+    body:not(.mobile-client) #mobFsBtn {
+      display: none !important;
+    }
+
     html, body {
       width: 100vw;
       height: 100vh;
@@ -150,16 +155,15 @@
       line-height: 1.48;
     }
 
-    /* Center Loader Ring */
+    /* Center Loader Ring (Sits cleanly around Center Play/Pause button without blocking focus) */
     .center-loader {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 56px;
-      height: 56px;
+      width: 78px;
+      height: 78px;
       border-radius: 50%;
-      background: rgba(10, 13, 20, 0.65);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -175,11 +179,11 @@
 
     .center-loader::after {
       content: "";
-      width: 30px;
-      height: 30px;
+      width: 72px;
+      height: 72px;
       border-radius: 50%;
-      border: 2.5px solid rgba(255, 255, 255, 0.2);
-      border-top-color: #ffffff;
+      border: 3px solid rgba(255, 255, 255, 0.16);
+      border-top-color: #ff2a36;
       animation: spinRing 0.72s linear infinite;
     }
 
@@ -235,22 +239,22 @@
       white-space: pre-line;
     }
 
-    /* Double-Tap Seek Pill */
+    /* Double-Tap / Quick Seek Pill */
     .seek-flash {
       position: absolute;
       top: 50%;
       transform: translateY(-50%);
-      background: rgba(14, 18, 26, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(14, 18, 26, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       color: #fff;
-      font-size: 0.95rem;
+      font-size: 1rem;
       font-weight: 800;
-      padding: 11px 18px;
+      padding: 11px 20px;
       border-radius: 99px;
       z-index: 18;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.14s ease;
+      transition: opacity 0.12s ease;
     }
     .seek-flash.left { left: 12%; }
     .seek-flash.right { right: 12%; }
@@ -430,32 +434,26 @@
       background: var(--accent);
     }
 
-    /* Center Play/Pause Button (YPlay Only) */
+    /* Center Play/Pause Button (YPlay Only — Always Pre-Focused) */
     .center-play-btn {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 64px;
-      height: 64px;
+      width: 60px;
+      height: 60px;
       border-radius: 50%;
-      background: rgba(15, 18, 26, 0.78);
-      border: 1.5px solid rgba(255, 255, 255, 0.2);
+      background: rgba(15, 18, 26, 0.84);
+      border: 2px solid rgba(255, 255, 255, 0.24);
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      opacity: 1;
-      transition: opacity 0.14s ease;
+      z-index: 20;
     }
 
-    .center-play-btn.loading-hide {
-      opacity: 0 !important;
-      pointer-events: none;
-    }
-
-    /* Bottom Controls & GPU-Accelerated YouTube Progress Bar */
+    /* Bottom Controls & 60fps GPU-Accelerated YouTube Progress Bar */
     .hud-bottom {
       display: flex;
       flex-direction: column;
@@ -482,7 +480,7 @@
     .yt-track-wrap {
       position: relative;
       flex: 1;
-      height: 30px;
+      height: 32px;
       display: flex;
       align-items: center;
       cursor: pointer;
@@ -493,18 +491,18 @@
     .yt-track-bg {
       position: relative;
       width: 100%;
-      height: 4px;
+      height: 5px;
       border-radius: 99px;
-      background: rgba(255, 255, 255, 0.26);
+      background: rgba(255, 255, 255, 0.28);
       overflow: hidden;
-      transition: height 0.12s ease, background 0.12s ease;
+      transition: height 0.1s ease, background 0.1s ease;
     }
 
     .yt-track-wrap:focus .yt-track-bg,
     .yt-track-wrap:focus-visible .yt-track-bg,
     .yt-track-wrap.scrubbing .yt-track-bg {
-      height: 7px;
-      background: rgba(255, 255, 255, 0.42);
+      height: 8px;
+      background: rgba(255, 255, 255, 0.44);
     }
 
     .yt-track-fill {
@@ -520,45 +518,51 @@
     .yt-track-thumb {
       position: absolute;
       top: 50%;
-      left: 0%;
-      transform: translate(-50%, -50%) scale(0.75);
-      width: 15px;
-      height: 15px;
+      left: 0;
+      width: 16px;
+      height: 16px;
+      margin-left: -8px;
+      margin-top: -8px;
       border-radius: 50%;
       background: #ff2a36;
-      border: 2px solid #fff;
-      will-change: left, transform;
+      border: 2.5px solid #fff;
+      transform: translate3d(0px, 0, 0) scale(0.8);
+      will-change: transform;
+      pointer-events: none;
     }
 
     .yt-track-wrap:focus .yt-track-thumb,
     .yt-track-wrap:focus-visible .yt-track-thumb {
-      transform: translate(-50%, -50%) scale(1.25);
+      transform: translate3d(var(--thumb-x, 0px), 0, 0) scale(1.22);
     }
 
     .yt-track-wrap.scrubbing .yt-track-thumb {
-      transform: translate(-50%, -50%) scale(1.42);
+      transform: translate3d(var(--thumb-x, 0px), 0, 0) scale(1.38);
       background: #fff;
       border-color: #ff2a36;
     }
 
     .scrub-bubble {
       position: absolute;
-      bottom: 26px;
-      left: 0%;
-      transform: translateX(-50%);
+      bottom: 28px;
+      left: 0;
+      transform: translate3d(var(--thumb-x, 0px), 0, 0) translateX(-50%);
       background: #121620;
-      border: 1px solid rgba(255, 255, 255, 0.26);
+      border: 1px solid rgba(255, 255, 255, 0.28);
       color: #fff;
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       font-weight: 800;
       padding: 4px 10px;
       border-radius: 8px;
       white-space: nowrap;
       opacity: 0;
       pointer-events: none;
+      will-change: transform, opacity;
     }
 
-    .yt-track-wrap.scrubbing .scrub-bubble {
+    .yt-track-wrap.scrubbing .scrub-bubble,
+    .yt-track-wrap:focus .scrub-bubble,
+    .yt-track-wrap:focus-visible .scrub-bubble {
       opacity: 1;
     }
 
@@ -898,8 +902,9 @@
     .center-play-btn:focus,
     .center-play-btn:focus-visible,
     .center-play-btn:hover {
-      background: rgba(255, 255, 255, 0.24) !important;
-      border-color: rgba(255, 255, 255, 0.85) !important;
+      background: rgba(229, 9, 20, 0.88) !important;
+      border-color: #ffffff !important;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28) !important;
     }
 
     @keyframes clickBounce {
@@ -913,7 +918,7 @@
       animation: clickBounce 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
 
-    /* Mobile Touch Optimization & Landscape Fullscreen Button (Mobile Only — Never visible on TV) */
+    /* Mobile Touch Optimization & Landscape Fullscreen Button (Mobile Phones/Tablets ONLY) */
     body.mobile-client .hud {
       padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
@@ -955,9 +960,6 @@
     body.mobile-client .yt-track-wrap {
       height: 40px;
     }
-    body.mobile-client .yt-track-thumb {
-      transform: translate(-50%, -50%) scale(1.05);
-    }
     body.mobile-client .sub-overlay {
       bottom: 18%;
     }
@@ -976,7 +978,7 @@
     <!-- Subtitles -->
     <div id="subOverlay" class="sub-overlay"><span id="subText" class="sub-text"></span></div>
 
-    <!-- Double-Tap Seek Pill -->
+    <!-- Double-Tap / Quick Seek Pill -->
     <div id="seekLeftFlash" class="seek-flash left">-10s</div>
     <div id="seekRightFlash" class="seek-flash right">+10s</div>
 
@@ -1019,11 +1021,11 @@
         </div>
       </div>
 
-      <!-- Center Play/Pause (YPlay Only) -->
+      <!-- Center Play/Pause (YPlay Only — Always Pre-Focused) -->
       <button id="centerPlayBtn" class="center-play-btn hidden" onclick="event.stopPropagation(); toggleVodPlay();"></button>
 
       <div class="hud-bottom" onclick="event.stopPropagation()">
-        <!-- GPU-Accelerated YouTube Progress Bar (YPlay Only) -->
+        <!-- 60fps GPU-Accelerated YouTube Progress Bar (YPlay Only) -->
         <div id="progressRow" class="yt-progress-row hidden">
           <span id="curTxt" class="time-lbl">00:00</span>
           <div id="progressBar" class="yt-track-wrap" tabindex="0" role="slider" aria-label="Seek timeline">
@@ -1142,15 +1144,15 @@
       eng: "English", en: "English", english: "English"
     };
 
-    /* Detect Mobile Browser (Strictly excludes Android TV APK & TV screens) */
+    /* Detect Handheld Phone/Tablet Browser ONLY (Strictly excludes Android TV APK, WebView, MiTV & Smart TVs) */
     function isMobilePhoneBrowser() {
       if (window.YStreamNative) return false;
       const ua = navigator.userAgent || "";
-      const isTvUa = /smart-?tv|googletv|android tv|appletv|hbbtv|netcast|viera|bravia|tizen|webos|roku|aft/i.test(ua);
-      if (isTvUa) return false;
-      const isMobileUa = /android.*mobile|iphone|ipod|ipad|windows phone|blackberry|opera mini/i.test(ua);
-      const isSmallTouch = ("ontouchstart" in window || navigator.maxTouchPoints > 0) && Math.min(window.screen.width, window.screen.height) <= 900;
-      return Boolean(isMobileUa || isSmallTouch);
+      const isTvOrWebView = /; wv\)|smart-?tv|googletv|android tv|appletv|hbbtv|netcast|viera|bravia|tizen|webos|roku|aft|mitv|mibox|shield|chromecast|crkey|oneplus tv|realme tv/i.test(ua);
+      if (isTvOrWebView) return false;
+      const isHandheldUa = /android.*mobile|iphone|ipod|ipad|windows phone|blackberry|opera mini/i.test(ua);
+      const isCoarseTouch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      return Boolean(isHandheldUa && isCoarseTouch);
     }
 
     const IS_MOBILE_CLIENT = isMobilePhoneBrowser();
@@ -1311,6 +1313,8 @@
         if (!document.webkitFullscreenElement) mobileLandscapeActive = false;
         syncMobileFsIcon();
       });
+    } else if (mobFsBtn) {
+      mobFsBtn.remove();
     }
 
     async function toggleMobileLandscapeFullscreen() {
@@ -1607,7 +1611,7 @@
           return el;
         }
       }
-      return menuBtn;
+      return isLive ? menuBtn : centerPlayBtn;
     }
 
     /* TV Center-Locked List Scroll */
@@ -1707,10 +1711,13 @@
       }
     });
 
-    /* Fast Accelerated Progress Scrub State */
+    /* 60fps Smooth Progress Scrub & Rapid Skip State */
     let isScrubbing = false;
     let scrubPreviewSec = 0;
-    let scrubHoldCount = 0;
+    let scrubVisualSec = 0;
+    let scrubRafId = null;
+    let scrubAutoCommitTimer = null;
+    let scrubStepCount = 0;
     let scrubLastDir = "";
     let scrubLastAt = 0;
 
@@ -1761,12 +1768,10 @@
       clearTimeout(loadDebounce);
       if (immediate) {
         centerLoader.classList.add("show");
-        centerPlayBtn.classList.add("loading-hide");
       } else {
         loadDebounce = setTimeout(() => {
           if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped) {
             centerLoader.classList.add("show");
-            centerPlayBtn.classList.add("loading-hide");
           }
         }, 220);
       }
@@ -1775,7 +1780,6 @@
     function hideLoading() {
       clearTimeout(loadDebounce);
       centerLoader.classList.remove("show");
-      centerPlayBtn.classList.remove("loading-hide");
     }
 
     function syncIcons() {
@@ -1915,8 +1919,14 @@
     function showHud(preferredFocus = null, autoHideMs = 4200) {
       if (drawerOpen || isSystemStopped) return;
       hud.classList.add("visible");
+      if (!isLive) {
+        const cur = maxConfirmedPos || getEffectiveTime();
+        const dur = getEffectiveDuration();
+        renderProgressVisual(cur, dur);
+      }
       if (!IS_MOBILE_CLIENT) {
-        const target = getBestHudFocus(preferredFocus);
+        const defaultTarget = isLive ? menuBtn : centerPlayBtn;
+        const target = getBestHudFocus(preferredFocus || defaultTarget);
         target.focus({ preventScroll: true });
       }
       resetHudTimer(autoHideMs);
@@ -1972,7 +1982,7 @@
     }
 
     /* =========================================================================
-       DYNAMIC LIVE TV & YPLAY DRAWER LISTS (FIXED CHANNEL NUMBERS)
+       DYNAMIC LIVE TV & YPLAY DRAWER LISTS
     ========================================================================= */
     function renderLiveListPane() {
       const online = getOnlineChannels();
@@ -2063,7 +2073,7 @@
     function openDrawer() {
       if (drawerOpen || isSystemStopped) return;
       drawerOpen = true;
-      lastHudFocusEl = menuBtn;
+      lastHudFocusEl = isLive ? menuBtn : centerPlayBtn;
       exitScrubMode(false);
       closeAllPops();
       hideHud();
@@ -2367,37 +2377,69 @@
       resetHudTimer();
     }
 
-    /* GPU-Accelerated Progressive Progress Bar */
+    /* 60fps GPU-Accelerated Progress Bar & Smooth Skip */
     function renderProgressVisual(curSec, durSec) {
       const ratio = durSec > 0 ? Math.max(0, Math.min(1, curSec / durSec)) : 0;
-      const pct = ratio * 100;
+      const trackWidth = progressBar.clientWidth || 0;
+      const thumbX = ratio * trackWidth;
       progressFill.style.transform = `scaleX(${ratio})`;
-      progressThumb.style.left = `${pct}%`;
-      scrubBubble.style.left = `${pct}%`;
+      progressBar.style.setProperty("--thumb-x", `${thumbX.toFixed(1)}px`);
+      progressThumb.style.transform = `translate3d(${thumbX.toFixed(1)}px, 0, 0) scale(${isScrubbing ? 1.38 : (document.activeElement === progressBar ? 1.22 : 0.85)})`;
       scrubBubble.textContent = fmt(curSec);
       curTxt.textContent = fmt(curSec);
       if (durSec > 0) durTxt.textContent = fmt(durSec);
+    }
+
+    function stopScrubAnimation() {
+      if (scrubRafId) {
+        cancelAnimationFrame(scrubRafId);
+        scrubRafId = null;
+      }
+    }
+
+    function runScrubAnimation() {
+      stopScrubAnimation();
+      const stepFrame = () => {
+        if (!isScrubbing) {
+          scrubRafId = null;
+          return;
+        }
+        const dur = getEffectiveDuration();
+        const diff = scrubPreviewSec - scrubVisualSec;
+        if (Math.abs(diff) < 0.35) {
+          scrubVisualSec = scrubPreviewSec;
+        } else {
+          scrubVisualSec += diff * 0.42;
+        }
+        renderProgressVisual(scrubVisualSec, dur);
+        scrubRafId = requestAnimationFrame(stepFrame);
+      };
+      scrubRafId = requestAnimationFrame(stepFrame);
     }
 
     function enterScrubMode() {
       const dur = getEffectiveDuration();
       if (isLive || dur <= 0) return;
       isScrubbing = true;
-      scrubHoldCount = 0;
+      scrubStepCount = 0;
       scrubLastDir = "";
       lastHudFocusEl = progressBar;
       scrubPreviewSec = maxConfirmedPos || getEffectiveTime();
+      scrubVisualSec = scrubPreviewSec;
       progressBar.classList.add("scrubbing");
       progressBar.focus({ preventScroll: true });
-      renderProgressVisual(scrubPreviewSec, dur);
+      runScrubAnimation();
       clearTimeout(hudTimer);
     }
 
     function exitScrubMode(commitSeek = false) {
+      clearTimeout(scrubAutoCommitTimer);
+      scrubAutoCommitTimer = null;
+      stopScrubAnimation();
       if (!isScrubbing) return;
-      const target = scrubPreviewSec;
+      const target = Math.round(scrubPreviewSec);
       isScrubbing = false;
-      scrubHoldCount = 0;
+      scrubStepCount = 0;
       scrubLastDir = "";
       progressBar.classList.remove("scrubbing");
       if (commitSeek) {
@@ -2412,23 +2454,29 @@
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       const now = Date.now();
-      if (isRepeat && scrubLastDir === dir && now - scrubLastAt < 350) {
-        scrubHoldCount += 1;
+      if (now - scrubLastAt < 650 && scrubLastDir === dir) {
+        scrubStepCount += 1;
       } else {
-        scrubHoldCount = 0;
+        scrubStepCount = 1;
       }
       scrubLastDir = dir;
       scrubLastAt = now;
 
       let step = 10;
-      if (scrubHoldCount > 24) step = 120;
-      else if (scrubHoldCount > 14) step = 90;
-      else if (scrubHoldCount > 7) step = 45;
-      else if (scrubHoldCount > 2) step = 20;
+      if (scrubStepCount === 2 || scrubStepCount === 3) step = 15;
+      else if (scrubStepCount <= 6) step = 25;
+      else if (scrubStepCount <= 12) step = 45;
+      else if (scrubStepCount <= 20) step = 75;
+      else step = 120;
 
       const delta = dir === "RIGHT" ? step : -step;
       scrubPreviewSec = Math.max(0, Math.min(dur - 1, scrubPreviewSec + delta));
-      renderProgressVisual(scrubPreviewSec, dur);
+      if (!scrubRafId) runScrubAnimation();
+
+      clearTimeout(scrubAutoCommitTimer);
+      scrubAutoCommitTimer = setTimeout(() => {
+        if (isScrubbing) exitScrubMode(true);
+      }, 600);
     }
 
     function scrubFromClientX(clientX) {
@@ -2459,7 +2507,8 @@
       const rect = progressBar.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
       scrubPreviewSec = ratio * dur;
-      renderProgressVisual(scrubPreviewSec, dur);
+      scrubVisualSec = scrubPreviewSec;
+      renderProgressVisual(scrubVisualSec, dur);
     }, { passive: true });
 
     progressBar.addEventListener("touchmove", (e) => {
@@ -2470,7 +2519,8 @@
       const rect = progressBar.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
       scrubPreviewSec = ratio * dur;
-      renderProgressVisual(scrubPreviewSec, dur);
+      scrubVisualSec = scrubPreviewSec;
+      renderProgressVisual(scrubVisualSec, dur);
     }, { passive: true });
 
     progressBar.addEventListener("touchend", (e) => {
@@ -2535,15 +2585,19 @@
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       pendingSeekDelta += sec;
+      const basePos = maxConfirmedPos || getEffectiveTime();
+      const previewPos = Math.max(0, Math.min(dur - 1, basePos + pendingSeekDelta));
+      renderProgressVisual(previewPos, dur);
+
       const side = pendingSeekDelta < 0 ? "left" : "right";
       showSeekPill(`${pendingSeekDelta > 0 ? "+" : ""}${pendingSeekDelta}s`, side);
       clearTimeout(seekExecTimer);
       seekExecTimer = setTimeout(() => {
         const delta = pendingSeekDelta;
         pendingSeekDelta = 0;
-        const basePos = maxConfirmedPos || getEffectiveTime();
-        seekYPlayTo(basePos + delta);
-      }, 240);
+        const latestBase = maxConfirmedPos || getEffectiveTime();
+        seekYPlayTo(latestBase + delta);
+      }, 280);
     }
 
     function seekYPlayTo(targetSec) {
@@ -2564,7 +2618,12 @@
         restartYPlayAt(clamped, true);
       } else if (dur > 0) {
         showLoading(false);
-        video.currentTime = clamped;
+        try {
+          if (typeof video.fastSeek === "function") video.fastSeek(clamped);
+          else video.currentTime = clamped;
+        } catch (_) {
+          video.currentTime = clamped;
+        }
         if (vodSubIdx >= 0) loadSubtitleWindow(clamped);
       }
     }
@@ -2582,7 +2641,7 @@
       if (isLive) {
         if (video.paused) safePlayVideo();
         if (isHudVisible()) hideHud();
-        else showHud(lastHudFocusEl, 4200);
+        else showHud(menuBtn, 4200);
         return;
       }
 
@@ -2930,7 +2989,7 @@
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       if (!item) return;
       playSessionId++;
-      video.classList.remove("has-frame");
+      /* Keep current frame visible on seek for seamless transition instead of flashing black */
       video.muted = true;
       const clamped = Math.max(0, Math.floor(targetSec));
       const needsTranscode = Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
@@ -3024,6 +3083,7 @@
     function toggleVodPlay() {
       if (isLive || isSystemStopped) return;
       lastHudFocusEl = centerPlayBtn;
+      if (!IS_MOBILE_CLIENT) centerPlayBtn.focus({ preventScroll: true });
       if (video.paused) {
         safePlayVideo();
         resetHudTimer(2200);
@@ -3100,7 +3160,7 @@
         syncProgressToServer(activeYPlayId, maxConfirmedPos, false, false);
       }
       if (!isLive && !drawerOpen && !shuttingDown && !isSystemStopped && video.getAttribute("src")) {
-        showHud(lastHudFocusEl, 6000);
+        showHud(centerPlayBtn, 6000);
         clearTimeout(hudTimer);
       }
     });
@@ -3135,20 +3195,20 @@
       }
 
       if (explicitSeekTarget >= 0) {
-        if (Math.abs(rawCur - explicitSeekTarget) <= 18) {
+        if (Math.abs(rawCur - explicitSeekTarget) <= 45) {
           explicitSeekTarget = -1;
           maxConfirmedPos = rawCur;
         } else {
           return;
         }
-      } else if (maxConfirmedPos > 30 && rawCur < maxConfirmedPos - 25) {
+      } else if (maxConfirmedPos > 30 && rawCur < maxConfirmedPos - 35) {
         return;
       } else if (rawCur > maxConfirmedPos) {
         maxConfirmedPos = rawCur;
       }
 
       const displayPos = maxConfirmedPos || rawCur;
-      if (!isScrubbing) {
+      if (!isScrubbing && pendingSeekDelta === 0) {
         renderProgressVisual(displayPos, dur);
       }
       renderActiveSubtitle(displayPos);
@@ -3390,7 +3450,7 @@
           if (!isHudVisible()) {
             e.preventDefault();
             if (video.paused) safePlayVideo();
-            showHud(lastHudFocusEl, 4200);
+            showHud(menuBtn, 4200);
             return;
           }
           resetHudTimer(4200);
@@ -3406,7 +3466,7 @@
             prev.focus({ preventScroll: true });
           } else if (ok) {
             e.preventDefault();
-            const targetBtn = (active && liveBtns.includes(active)) ? active : getBestHudFocus();
+            const targetBtn = (active && liveBtns.includes(active)) ? active : getBestHudFocus(menuBtn);
             targetBtn.focus({ preventScroll: true });
             triggerBounce(targetBtn);
             targetBtn.click();
@@ -3415,14 +3475,14 @@
         return;
       }
 
-      /* 7. YPLAY PURE FULLSCREEN (Strict Double-Press Required) */
+      /* 7. YPLAY PURE FULLSCREEN (Strict Double-Press Quick Seek, Single UP/DOWN/OK Pre-Focuses Play/Pause) */
       if (!isHudVisible()) {
         if (dir === "LEFT" || dir === "RIGHT") {
           e.preventDefault();
           if (e.repeat) return;
           const now = Date.now();
           const delta = dir === "LEFT" ? -10 : 10;
-          if (lastRemoteDir === dir && now - lastRemoteDirTime < 420) {
+          if (lastRemoteDir === dir && now - lastRemoteDirTime < 450) {
             lastRemoteDirTime = now;
             queueSeekDelta(delta);
           } else {
@@ -3447,8 +3507,8 @@
         if (ok) {
           e.preventDefault();
           e.stopPropagation();
-          if (!isScrubbing) enterScrubMode();
-          else exitScrubMode(true);
+          if (isScrubbing) exitScrubMode(true);
+          else enterScrubMode();
           return;
         }
         if (dir === "LEFT" || dir === "RIGHT") {
@@ -3462,8 +3522,7 @@
           e.preventDefault();
           e.stopPropagation();
           exitScrubMode(false);
-          const upTarget = centerPlayBtn.classList.contains("loading-hide") ? menuBtn : centerPlayBtn;
-          upTarget.focus({ preventScroll: true });
+          centerPlayBtn.focus({ preventScroll: true });
           return;
         }
         if (dir === "DOWN") {
@@ -3479,8 +3538,7 @@
       if (active === menuBtn) {
         if (dir === "DOWN" || dir === "RIGHT") {
           e.preventDefault();
-          const downTarget = centerPlayBtn.classList.contains("loading-hide") ? progressBar : centerPlayBtn;
-          downTarget.focus({ preventScroll: true });
+          centerPlayBtn.focus({ preventScroll: true });
         } else if (ok) {
           e.preventDefault();
           triggerBounce(menuBtn);
@@ -3523,7 +3581,7 @@
 
       if (dir || ok) {
         e.preventDefault();
-        getBestHudFocus(centerPlayBtn).focus({ preventScroll: true });
+        centerPlayBtn.focus({ preventScroll: true });
       }
     }, true);
 
