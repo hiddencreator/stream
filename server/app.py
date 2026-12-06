@@ -50,7 +50,7 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
-MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache to avoid repeat Telegram hits
+MAX_MEM_BLOCKS = 32  # 32 MiB hot RAM LRU cache
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
@@ -117,6 +117,8 @@ state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
 bulk_upload_buffers: dict[int, dict] = {}
 LAST_SYSTEM_UPDATE: float = time.time()
+_CACHED_TUNNEL_URL: str = ""
+_LAST_TUNNEL_CHECK: float = 0.0
 
 
 def read_json(path: Path, default):
@@ -266,19 +268,25 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
         print(f"[Notify owner error] {exc}")
 
 
-def get_active_tunnel_url() -> str:
+def get_active_tunnel_url(force: bool = False) -> str:
+    global _CACHED_TUNNEL_URL, _LAST_TUNNEL_CHECK
+    now = time.time()
+    if not force and _CACHED_TUNNEL_URL and (now - _LAST_TUNNEL_CHECK) < 60.0:
+        return _CACHED_TUNNEL_URL
+    _LAST_TUNNEL_CHECK = now
     for cmd in (
-        ["journalctl", "-u", "ystream-tunnel", "-n", "80", "--no-pager"],
-        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "80", "--no-pager"],
+        ["journalctl", "-u", "ystream-tunnel", "-n", "60", "--no-pager"],
+        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "60", "--no-pager"],
     ):
         try:
-            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3)
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2)
             matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", out)
             if matches:
-                return matches[-1]
+                _CACHED_TUNNEL_URL = matches[-1]
+                return _CACHED_TUNNEL_URL
         except Exception:
             pass
-    return ""
+    return _CACHED_TUNNEL_URL
 
 
 def get_sys_stats() -> dict:
@@ -919,10 +927,6 @@ def get_library_items() -> list[dict]:
 
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
-    """
-    Maps widescreen CinemaScope & standard dimensions into clean quality labels
-    (4K, 2K, 1080p, 720p, 480p, 360p) — never outputs arbitrary odd numbers like 268p.
-    """
     w = int(width or 0)
     h = int(height or 0)
     if w >= 3200 or h >= 1800:
@@ -1200,7 +1204,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     if not streams or not isinstance(streams, list):
         return None
 
-    # Ignore attached cover art thumbnails (mjpeg/png) when picking primary video stream
     v_stream = next(
         (
             s for s in streams
@@ -1459,7 +1462,7 @@ async def build_status_html() -> str:
 
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys = await asyncio.to_thread(get_sys_stats)
-    tunnel = await asyncio.to_thread(get_active_tunnel_url)
+    tunnel = await asyncio.to_thread(get_active_tunnel_url, True)
 
     monitor_status = (
         "Suspended (Shutdown)" if SYSTEM_STOPPED
@@ -2153,7 +2156,7 @@ async def preflight_handler():
 async def health():
     items = get_library_items()
     chans = get_channels_sorted()
-    tunnel = await asyncio.to_thread(get_active_tunnel_url)
+    tunnel = await asyncio.to_thread(get_active_tunnel_url, False)
     return {
         "status": "ok",
         "stopped": SYSTEM_STOPPED,
@@ -2492,8 +2495,8 @@ async def yplay_play_stream(
 
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-probesize", "2M",
-        "-analyzeduration", "2000000",
+        "-probesize", "512k",
+        "-analyzeduration", "1000000",
         "-fflags", "+nobuffer+genpts",
     ]
     if seek_sec > 0.1:
