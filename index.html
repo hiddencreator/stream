@@ -13,14 +13,14 @@
   <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.11.12/dist/shaka-player.compiled.js"></script>
   <style>
     :root {
-      --drawer-bg: rgba(11, 14, 21, 0.98);
+      --drawer-bg: rgba(10, 13, 20, 0.98);
       --card: rgba(255, 255, 255, 0.06);
       --active-bg: rgba(255, 255, 255, 0.14);
-      --focus-bg: rgba(255, 255, 255, 0.28);
+      --focus-bg: rgba(255, 255, 255, 0.24);
       --accent: #e50914;
       --text: #f8fafc;
       --muted: #94a3b8;
-      --border: rgba(255, 255, 255, 0.11);
+      --border: rgba(255, 255, 255, 0.22);
     }
 
     *, *::before, *::after {
@@ -110,7 +110,7 @@
       max-width: 440px;
       width: 100%;
       background: linear-gradient(180deg, #151923 0%, #0c0f16 100%);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      border: 1.5px solid rgba(255, 255, 255, 0.24);
       border-radius: 20px;
       padding: 30px 26px;
       text-align: center;
@@ -163,10 +163,11 @@
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 56px;
-      height: 56px;
+      width: 60px;
+      height: 60px;
       border-radius: 50%;
-      background: rgba(12, 16, 24, 0.72);
+      background: rgba(10, 13, 20, 0.85);
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -185,7 +186,7 @@
       width: 30px;
       height: 30px;
       border-radius: 50%;
-      border: 2.5px solid rgba(255, 255, 255, 0.22);
+      border: 2.5px solid rgba(255, 255, 255, 0.24);
       border-top-color: #ffffff;
       animation: spinRing 0.72s linear infinite;
     }
@@ -200,8 +201,8 @@
       position: fixed;
       left: 50%;
       z-index: 80;
-      background: rgba(14, 18, 26, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(12, 15, 22, 0.94);
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
       color: #fff;
       font-size: 0.86rem;
       font-weight: 800;
@@ -230,13 +231,13 @@
       transform: translate3d(-50%, 0, 0);
     }
 
-    /* Subtitle Overlay */
+    /* Cinema Subtitle Overlay */
     .sub-overlay {
       position: absolute;
-      left: 8%;
-      right: 8%;
-      bottom: 15%;
-      z-index: 12;
+      left: 7%;
+      right: 7%;
+      bottom: 13%;
+      z-index: 14;
       text-align: center;
       pointer-events: none;
       display: none;
@@ -244,12 +245,13 @@
     .sub-overlay.show { display: block; }
     .sub-text {
       display: inline-block;
-      background: rgba(0, 0, 0, 0.78);
-      color: #fff;
-      font-size: clamp(0.9rem, 2.2vw, 1.3rem);
+      background: rgba(0, 0, 0, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      font-size: clamp(0.95rem, 2.3vw, 1.42rem);
       font-weight: 600;
-      line-height: 1.38;
-      padding: 5px 14px;
+      line-height: 1.4;
+      padding: 6px 16px;
       border-radius: 8px;
       white-space: pre-line;
     }
@@ -259,8 +261,8 @@
       position: absolute;
       top: 50%;
       transform: translateY(-50%);
-      background: rgba(14, 18, 26, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(12, 15, 22, 0.92);
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
       color: #fff;
       font-size: 0.95rem;
       font-weight: 800;
@@ -294,7 +296,7 @@
       max-width: 430px;
       width: 100%;
       background: linear-gradient(180deg, #161b27 0%, #0e121b 100%);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      border: 1.5px solid rgba(255, 255, 255, 0.24);
       border-radius: 18px;
       padding: 24px 22px;
       text-align: center;
@@ -314,15 +316,15 @@
     }
     .err-actions { margin-top: 16px; display: flex; justify-content: center; gap: 10px; }
     .err-btn {
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(14, 17, 24, 0.86);
       color: #fff;
       padding: 9px 20px;
       border-radius: 10px;
       font-size: 0.86rem;
       font-weight: 700;
-      border: none;
+      border: 1.5px solid var(--border);
       cursor: pointer;
-      transition: background-color 0.15s ease, transform 0.12s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
     }
 
     /* Unified Fullscreen Player HUD */
@@ -332,10 +334,10 @@
       z-index: 16;
       background: linear-gradient(
         to bottom,
-        rgba(0, 0, 0, 0.72) 0%,
+        rgba(0, 0, 0, 0.75) 0%,
         rgba(0, 0, 0, 0.0) 24%,
         rgba(0, 0, 0, 0.0) 68%,
-        rgba(0, 0, 0, 0.84) 100%
+        rgba(0, 0, 0, 0.86) 100%
       );
       display: flex;
       flex-direction: column;
@@ -371,15 +373,15 @@
       width: 44px;
       height: 44px;
       border-radius: 50%;
-      background: rgba(15, 19, 28, 0.75);
+      background: rgba(12, 15, 22, 0.84);
       color: #fff;
-      border: none;
+      border: 1.5px solid var(--border);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       flex-shrink: 0;
-      transition: background-color 0.15s ease, transform 0.12s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
     }
 
     .hud-meta { min-width: 0; }
@@ -404,8 +406,8 @@
       display: flex;
       align-items: center;
       gap: 14px;
-      background: rgba(14, 17, 25, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(12, 15, 22, 0.94);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
       padding: 10px 18px;
       border-radius: 16px;
       flex-shrink: 0;
@@ -419,7 +421,7 @@
       color: #fff;
       font-variant-numeric: tabular-nums;
       padding-right: 14px;
-      border-right: 1px solid rgba(255, 255, 255, 0.16);
+      border-right: 1px solid rgba(255, 255, 255, 0.2);
     }
 
     .dish-info {
@@ -450,18 +452,17 @@
       background: var(--accent);
     }
 
-    /* Clean Shadowless Center Play/Pause Button (YouTube-style white fade on focus/hover, hides during buffering) */
+    /* High-Contrast Netflix/YouTube Center Play/Pause Button (Always visible on bright & dark frames) */
     .center-play-btn {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 62px;
-      height: 62px;
+      width: 66px;
+      height: 66px;
       border-radius: 50%;
-      background: rgba(15, 19, 28, 0.78);
-      border: none;
-      box-shadow: none;
+      background: rgba(10, 12, 18, 0.90);
+      border: 2px solid rgba(255, 255, 255, 0.58);
       color: #ffffff;
       display: flex;
       align-items: center;
@@ -469,7 +470,7 @@
       cursor: pointer;
       z-index: 20;
       opacity: 1;
-      transition: opacity 0.12s ease, background-color 0.15s ease;
+      transition: opacity 0.12s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
     }
 
     .center-play-btn.loading-hide {
@@ -480,9 +481,10 @@
     .center-play-btn:focus,
     .center-play-btn:focus-visible,
     .center-play-btn:hover {
-      background: rgba(255, 255, 255, 0.30) !important;
-      border: none !important;
-      box-shadow: none !important;
+      background: rgba(10, 12, 18, 0.96) !important;
+      border: 2.5px solid #ffffff !important;
+      box-shadow: 0 0 0 4px rgba(229, 9, 20, 0.65) !important;
+      transform: translate(-50%, -50%) scale(1.06);
     }
 
     /* Bottom Controls & Fast GPU-Accelerated Progress Bar */
@@ -525,7 +527,7 @@
       width: 100%;
       height: 4px;
       border-radius: 99px;
-      background: rgba(255, 255, 255, 0.28);
+      background: rgba(255, 255, 255, 0.30);
       overflow: hidden;
       transition: height 0.1s ease, background 0.1s ease;
     }
@@ -534,7 +536,7 @@
     .yt-track-wrap:focus-visible .yt-track-bg,
     .yt-track-wrap.scrubbing .yt-track-bg {
       height: 7px;
-      background: rgba(255, 255, 255, 0.44);
+      background: rgba(255, 255, 255, 0.48);
     }
 
     .yt-track-fill {
@@ -575,8 +577,8 @@
       bottom: 26px;
       left: 0;
       transform: translate3d(0px, 0, 0) translateX(-50%);
-      background: #121620;
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: #10141e;
+      border: 1.5px solid rgba(255, 255, 255, 0.32);
       color: #fff;
       font-size: 0.78rem;
       font-weight: 800;
@@ -610,9 +612,9 @@
     }
 
     .ctrl-btn {
-      background: rgba(15, 19, 28, 0.75);
+      background: rgba(12, 15, 22, 0.84);
       color: #fff;
-      border: none;
+      border: 1.5px solid var(--border);
       padding: 8px 14px;
       border-radius: 11px;
       font-size: 0.82rem;
@@ -623,7 +625,7 @@
       gap: 6px;
       min-height: 38px;
       cursor: pointer;
-      transition: background-color 0.15s ease, transform 0.12s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
     }
 
     /* Popover Menus */
@@ -633,13 +635,13 @@
       position: absolute;
       bottom: 46px;
       right: 0;
-      background: #10141e;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #0e121b;
+      border: 1.5px solid rgba(255, 255, 255, 0.26);
       border-radius: 12px;
       padding: 6px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
       min-width: 118px;
       max-height: 220px;
       overflow-y: auto;
@@ -659,19 +661,20 @@
     .pop-opt {
       width: 100%;
       text-align: center;
-      background: transparent;
-      border: none;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1.5px solid rgba(255, 255, 255, 0.12);
       padding: 8px 12px;
       border-radius: 8px;
       font-size: 0.82rem;
       font-weight: 700;
-      color: #cbd5e1;
+      color: #e2e8f0;
       cursor: pointer;
-      transition: background-color 0.14s ease, color 0.14s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
     }
 
     .pop-opt.active {
-      background: rgba(255, 255, 255, 0.16);
+      background: rgba(229, 9, 20, 0.24);
+      border-color: rgba(229, 9, 20, 0.72);
       color: #fff;
     }
 
@@ -680,7 +683,7 @@
       position: fixed;
       inset: 0;
       z-index: 50;
-      background: rgba(0, 0, 0, 0.62);
+      background: rgba(0, 0, 0, 0.65);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.18s ease;
@@ -696,7 +699,7 @@
       width: min(390px, 86vw);
       z-index: 60;
       background: var(--drawer-bg);
-      border-right: 1px solid rgba(255, 255, 255, 0.12);
+      border-right: 1.5px solid rgba(255, 255, 255, 0.18);
       display: flex;
       flex-direction: column;
       transform: translate3d(-102%, 0, 0);
@@ -709,7 +712,7 @@
 
     .drawer-head {
       padding: max(20px, env(safe-area-inset-top)) 16px 14px 18px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
       flex-shrink: 0;
     }
 
@@ -723,7 +726,7 @@
       padding: 11px 12px;
       border-radius: 11px;
       background: rgba(255, 255, 255, 0.06);
-      border: none;
+      border: 1.5px solid rgba(255, 255, 255, 0.18);
       color: var(--muted);
       font-size: 0.88rem;
       font-weight: 800;
@@ -732,11 +735,12 @@
       justify-content: center;
       gap: 7px;
       cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
     }
 
     .d-tab.active {
       background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.42);
       color: #fff;
     }
 
@@ -744,7 +748,7 @@
       font-size: 0.72rem;
       padding: 2px 7px;
       border-radius: 99px;
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.14);
       color: #e2e8f0;
     }
 
@@ -766,7 +770,7 @@
 
     .d-item {
       background: var(--card);
-      border: none;
+      border: 1.5px solid rgba(255, 255, 255, 0.12);
       border-radius: 12px;
       padding: 10px 12px;
       height: 68px;
@@ -776,11 +780,12 @@
       gap: 11px;
       cursor: pointer;
       contain: layout style paint;
-      transition: background-color 0.14s ease;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
     }
 
     .d-item.active {
       background: var(--active-bg);
+      border-color: rgba(255, 255, 255, 0.36);
     }
 
     .d-item-left {
@@ -827,6 +832,7 @@
       height: 50px;
       border-radius: 9px;
       background: linear-gradient(160deg, #1e2430 0%, #0f131a 100%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -838,6 +844,7 @@
 
     .d-item.active .yp-badge {
       background: linear-gradient(160deg, #dc2626 0%, #7f1d1d 100%);
+      border-color: rgba(255, 255, 255, 0.45);
     }
 
     .yp-num {
@@ -874,16 +881,16 @@
       font-weight: 800;
       padding: 1px 6px;
       border-radius: 5px;
-      background: rgba(255, 255, 255, 0.1);
-      color: #cbd5e1;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e2e8f0;
     }
 
     .d-tag.live {
-      background: rgba(229, 9, 20, 0.28);
+      background: rgba(229, 9, 20, 0.30);
       color: #fca5a5;
     }
 
-    /* YouTube-Style Smooth White-Fade TV Focus & Hover (No Box Borders) */
+    /* Netflix / YouTube High-Visibility Focus & Hover (Crisp White Border + Translucent White Fade) */
     .icon-btn:focus,
     .icon-btn:focus-visible,
     .icon-btn:hover,
@@ -894,7 +901,8 @@
     .err-btn:focus-visible,
     .err-btn:hover {
       background: var(--focus-bg) !important;
-      border: none !important;
+      border: 1.5px solid #ffffff !important;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25) !important;
       color: #ffffff !important;
       transform: scale(1.04);
     }
@@ -909,7 +917,8 @@
     .d-item:focus-visible,
     .d-item:hover {
       background: var(--focus-bg) !important;
-      border: none !important;
+      border: 1.5px solid #ffffff !important;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22) !important;
       color: #ffffff !important;
     }
 
@@ -1027,7 +1036,7 @@
         </div>
       </div>
 
-      <!-- Clean Shadowless Center Play/Pause (YPlay Only — Hides cleanly during buffering) -->
+      <!-- High-Contrast Center Play/Pause (YPlay Only — Hides cleanly during buffering) -->
       <button id="centerPlayBtn" class="center-play-btn hidden" onclick="event.stopPropagation(); toggleVodPlay();"></button>
 
       <div class="hud-bottom" onclick="event.stopPropagation()">
@@ -1130,8 +1139,8 @@
     let DIRECT_STREAM_URL = WORKER_URL;
 
     const ICONS = {
-      play: `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`,
-      pause: `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`,
+      play: `<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`,
+      pause: `<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`,
       volOn: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
       volOff: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
       cinema: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8H4Z"/><path d="m4 11-.88-2.87a2 2 0 0 1 1.33-2.5l11.48-3.5a2 2 0 0 1 2.5 1.32l.87 2.87L4 11.01Z"/></svg>`,
@@ -1455,29 +1464,30 @@
       return `assets/${s}`;
     }
 
-    /* Normalize YPlay quality label cleanly (4K / 2K / 1080p / 720p / 480p / 360p) */
+    /* Prioritize explicit resolution tags in filename (4K / 2K / 1080p / 720p / 480p) so cropped HEVC files never show 360p */
     function normalizeVodQualityLabel(item) {
       if (!item) return "720p";
+      const title = String(item.title || "").toLowerCase();
+      if (/(?:^|[^0-9a-z])(2160p|4k|uhd)(?:[^0-9a-z]|$)/.test(title)) return "4K";
+      if (/(?:^|[^0-9a-z])(1440p|2k|qhd)(?:[^0-9a-z]|$)/.test(title)) return "2K";
+      if (/(?:^|[^0-9a-z])(1080p|fhd)(?:[^0-9a-z]|$)/.test(title)) return "1080p";
+      if (/(?:^|[^0-9a-z])(720p|hd)(?:[^0-9a-z]|$)/.test(title)) return "720p";
+      if (/(?:^|[^0-9a-z])(480p|sd)(?:[^0-9a-z]|$)/.test(title)) return "480p";
+      if (/(?:^|[^0-9a-z])360p(?:[^0-9a-z]|$)/.test(title)) return "360p";
+
       const q = String(item.quality || "").trim();
       if (/^(4K|2K|1080p|720p|480p|360p)$/i.test(q)) {
         return q.toUpperCase() === "4K" ? "4K" : (q.toUpperCase() === "2K" ? "2K" : q.toLowerCase());
       }
+
       const w = Number(item.width || 0);
       const h = Number(item.height || 0);
       if (w >= 3200 || h >= 1800) return "4K";
       if (w >= 2200 || h >= 1200) return "2K";
       if (w >= 1600 || h >= 900) return "1080p";
-      if (w >= 1100 || h >= 600) return "720p";
-      if (w >= 720 || h >= 400) return "480p";
-      if (w >= 480 || h >= 300) return "360p";
-
-      const title = String(item.title || "").toLowerCase();
-      if (/\b(2160p|4k|uhd)\b/.test(title)) return "4K";
-      if (/\b(1440p|2k|qhd)\b/.test(title)) return "2K";
-      if (/\b(1080p|fhd)\b/.test(title)) return "1080p";
-      if (/\b(720p|hd)\b/.test(title)) return "720p";
-      if (/\b(480p|sd)\b/.test(title)) return "480p";
-      if (/\b360p\b/.test(title)) return "360p";
+      if (w >= 1000 || h >= 540) return "720p";
+      if (w >= 680 || h >= 360) return "480p";
+      if (w >= 480 || h >= 280) return "360p";
       return "720p";
     }
 
@@ -1819,6 +1829,7 @@
     let subCues = [];
     let subFetchStart = -1;
     let subLoading = false;
+    let subFetchTarget = -1;
 
     function triggerBounce(el) {
       if (!el || el === progressBar || el === centerPlayBtn) return;
@@ -2436,13 +2447,15 @@
 
     function setVodSub(idx) {
       vodSubIdx = idx;
+      subCues = [];
+      subFetchStart = -1;
+      subFetchTarget = -1;
       subMenu.querySelectorAll(".pop-opt").forEach((b) => b.classList.toggle("active", Number(b.dataset.s) === idx));
       closeAllPops();
       lastHudFocusEl = subBtn;
       if (!IS_MOBILE_CLIENT) subBtn.focus({ preventScroll: true });
       if (idx < 0) {
         subBtn.textContent = "CC";
-        subCues = [];
         subOverlay.classList.remove("show");
       } else {
         subBtn.textContent = "CC On";
@@ -2721,47 +2734,63 @@
       }, 320);
     });
 
-    /* Subtitles Parser & Loader */
+    /* Subtitles Parser & Loader (Supports both relative-to-0 and absolute WebVTT cues) */
     function parseVttTime(s) {
-      const p = s.trim().split(":");
+      const clean = String(s || "").trim().replace(",", ".");
+      const p = clean.split(":");
       if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
       if (p.length === 2) return Number(p[0]) * 60 + parseFloat(p[1]);
       return 0;
     }
 
     function parseVttCues(vtt, offsetSec) {
-      const blocks = vtt.replace(/\r/g, "").split("\n\n");
+      const blocks = String(vtt || "").replace(/\r/g, "").split(/\n\n+/);
       const out = [];
       for (const blk of blocks) {
         const lines = blk.trim().split("\n");
         const arrowIdx = lines.findIndex((l) => l.includes("-->"));
         if (arrowIdx < 0) continue;
-        const [a, b] = lines[arrowIdx].split("-->");
-        const start = offsetSec + parseVttTime(a);
-        const end = offsetSec + parseVttTime(b.split(" ")[0]);
-        const text = lines.slice(arrowIdx + 1).join("\n").replace(/<[^>]+>/g, "").trim();
+        const parts = lines[arrowIdx].split("-->");
+        if (parts.length < 2) continue;
+        const rawStart = parseVttTime(parts[0].trim().split(/\s+/)[0]);
+        const rawEnd = parseVttTime(parts[1].trim().split(/\s+/)[0]);
+        const isRelative = offsetSec > 10 && rawStart < Math.max(15, offsetSec - 10);
+        const start = isRelative ? offsetSec + rawStart : rawStart;
+        const end = isRelative ? offsetSec + rawEnd : rawEnd;
+        const text = lines
+          .slice(arrowIdx + 1)
+          .join("\n")
+          .replace(/<[^>]+>/g, "")
+          .replace(/\{\\[^}]+\}/g, "")
+          .trim();
         if (text && end > start) out.push({ start, end, text });
       }
       return out;
     }
 
     async function loadSubtitleWindow(curSec) {
-      if (vodSubIdx < 0 || !activeYPlayId || subLoading) return;
-      subLoading = true;
+      if (vodSubIdx < 0 || !activeYPlayId) return;
       const start = Math.max(0, Math.floor(curSec));
+      if (subLoading && Math.abs(start - subFetchTarget) < 25) return;
+      subLoading = true;
+      subFetchTarget = start;
       const session = playSessionId;
       const itemId = activeYPlayId;
+      const subIdx = vodSubIdx;
       try {
-        const res = await fetch(`${DIRECT_STREAM_URL}/api/yplay/sub/${encodeURIComponent(itemId)}/${vodSubIdx}.vtt?t=${start}&dur=180`);
+        const res = await fetch(`${DIRECT_STREAM_URL}/api/yplay/sub/${encodeURIComponent(itemId)}/${subIdx}.vtt?t=${start}&dur=90`);
         const txt = await res.text();
-        if (session === playSessionId && itemId === activeYPlayId) {
-          subCues = parseVttCues(txt, start);
-          subFetchStart = start;
+        if (session === playSessionId && itemId === activeYPlayId && subIdx === vodSubIdx) {
+          const parsed = parseVttCues(txt, start);
+          if (parsed.length > 0) {
+            subCues = parsed;
+            subFetchStart = start;
+            renderActiveSubtitle(maxConfirmedPos || getEffectiveTime());
+          }
         }
       } catch (_) {
-        subCues = [];
       } finally {
-        subLoading = false;
+        if (subFetchTarget === start) subLoading = false;
       }
     }
 
@@ -2770,7 +2799,7 @@
         subOverlay.classList.remove("show");
         return;
       }
-      if (subFetchStart < 0 || curSec < subFetchStart || curSec > subFetchStart + 160) {
+      if (subFetchStart < 0 || curSec < subFetchStart - 2 || curSec > subFetchStart + 72) {
         loadSubtitleWindow(curSec);
       }
       const cue = subCues.find((c) => curSec >= c.start && curSec <= c.end);
@@ -3094,6 +3123,8 @@
       vodQuality = "orig";
       subCues = [];
       subFetchStart = -1;
+      subFetchTarget = -1;
+      subLoading = false;
       subOverlay.classList.remove("show");
       exitScrubMode(false);
       applyAspectMode(0, false);
