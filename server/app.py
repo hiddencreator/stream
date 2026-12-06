@@ -39,6 +39,7 @@ if not BOT_TOKEN:
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 CACHE_DIR = Path("/tmp/yplay_chunks")
+SUB_CACHE_DIR = Path("/tmp/yplay_subs")
 LIBRARY_FILE = DATA_DIR / "yplay_library.json"
 CHANNELS_FILE = DATA_DIR / "channels.json"
 DEVICES_FILE = DATA_DIR / "devices.json"
@@ -50,7 +51,7 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
-MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache to avoid repeat Telegram hits
+MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
@@ -87,7 +88,7 @@ DEFAULT_CHANNELS = [
     {"num": 13, "id": "discoverytamil", "short": "DISC", "bg": "#0369a1", "name": "Discovery Tamil", "type": "dash-clearkey", "url": "https://login.bheem.tv/bpk-tv/22652/output/index.mpd", "kid": "c6cb0bcbeac25fb286fed851e41de38c", "key": "955c54f2cac8783fafccae5e5f9cdf8d", "logo": "discoverytamil.webp", "status": "online", "client_failed": False, "failed_at": 0},
 ]
 
-for d in (DATA_DIR, CACHE_DIR):
+for d in (DATA_DIR, CACHE_DIR, SUB_CACHE_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="YStream Server")
@@ -112,6 +113,8 @@ play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 msg_cache: dict[str, Message] = {}
 MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+MEM_SUB_CACHE: dict[tuple[str, int], str] = {}
+SUB_EXTRACT_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
 prewarm_tasks: dict[str, asyncio.Task] = {}
 state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
@@ -909,7 +912,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & FAST STREAMING
+# /YPlay — QUALITY DETECTION, DEDUPLICATED SUBTITLES, RAM CACHE & FAST STREAM
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -919,10 +922,6 @@ def get_library_items() -> list[dict]:
 
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
-    """
-    Maps widescreen CinemaScope & standard dimensions into clean quality labels
-    (4K, 2K, 1080p, 720p, 480p, 360p) — never outputs arbitrary odd numbers like 268p.
-    """
     w = int(width or 0)
     h = int(height or 0)
     if w >= 3200 or h >= 1800:
@@ -976,7 +975,7 @@ def resolve_lang_label(lang_raw: str, title_raw: str, fallback: str) -> tuple[st
         if len(key) >= 3 and re.search(rf"\b{re.escape(key)}\b", t_low):
             return val, val == "Tamil"
 
-    if t_clean and t_clean.lower() not in ("und", "unknown", "stereo", "aac", "ac3", "eac3"):
+    if t_clean and t_clean.lower() not in ("und", "unknown", "stereo", "aac", "ac3", "eac3", "sdh", "cc", "forced", "full"):
         return t_clean[:18], "tamil" in t_low
     if l_clean and l_clean != "und":
         return l_clean.upper()[:8], False
@@ -1080,6 +1079,11 @@ def block_path(item_id: str, b_idx: int) -> Path:
     return safe_item_dir(item_id) / f"{b_idx}.blk"
 
 
+def sub_cache_path(item_id: str, sub_idx: int) -> Path:
+    safe = "".join(c for c in item_id if c.isalnum() or c in ("_", "-"))
+    return SUB_CACHE_DIR / f"{safe}_{int(sub_idx)}.vtt"
+
+
 def write_block_sync(path: Path, data: bytes):
     if path.exists():
         return
@@ -1121,6 +1125,8 @@ async def get_cached_block(item_id: str, b_idx: int) -> Optional[bytes]:
 def purge_item_mem_cache(item_id: str):
     for k in [k for k in MEM_BLOCK_CACHE if k[0] == item_id]:
         MEM_BLOCK_CACHE.pop(k, None)
+    for k in [k for k in MEM_SUB_CACHE if k[0] == item_id]:
+        MEM_SUB_CACHE.pop(k, None)
 
 
 def delete_item_cache_sync(item_id: str):
@@ -1128,6 +1134,11 @@ def delete_item_cache_sync(item_id: str):
     p = CACHE_DIR / safe
     if p.exists() and p.is_dir():
         shutil.rmtree(p, ignore_errors=True)
+    for sf in SUB_CACHE_DIR.glob(f"{safe}_*.vtt"):
+        try:
+            sf.unlink()
+        except Exception:
+            pass
 
 
 def remove_item_from_all_device_progress(item_ids: list[str]):
@@ -1149,6 +1160,11 @@ def remove_item_from_all_device_progress(item_ids: list[str]):
 
 def cleanup_orphan_tmps_sync():
     for tmp in CACHE_DIR.glob("*/*.tmp"):
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+    for tmp in SUB_CACHE_DIR.glob("*.tmp"):
         try:
             tmp.unlink()
         except Exception:
@@ -1183,7 +1199,7 @@ def run_ffprobe_http(item_id: str) -> Optional[dict]:
             "ffprobe", "-v", "error",
             "-analyzeduration", "6000000",
             "-probesize", "6000000",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic,forced",
             "-of", "json",
             f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         ]
@@ -1200,7 +1216,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     if not streams or not isinstance(streams, list):
         return None
 
-    # Ignore attached cover art thumbnails (mjpeg/png) when picking primary video stream
     v_stream = next(
         (
             s for s in streams
@@ -1235,7 +1250,8 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
             default_audio_idx = tr["index"]
             break
 
-    subtitles = []
+    # Deduplicate subtitle languages cleanly (prefer non-forced full track per language)
+    sub_candidates = []
     s_idx = 0
     for s in streams:
         if not isinstance(s, dict) or s.get("codec_type") != "subtitle":
@@ -1243,13 +1259,29 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
         codec = str(s.get("codec_name") or "").lower()
         if codec in TEXT_SUB_CODECS:
             tags = s.get("tags") if isinstance(s.get("tags"), dict) else {}
-            label, _ = resolve_lang_label(tags.get("language", ""), tags.get("title", ""), f"Sub {len(subtitles) + 1}")
-            subtitles.append({
+            disp = s.get("disposition") if isinstance(s.get("disposition"), dict) else {}
+            title_low = str(tags.get("title") or "").lower()
+            is_forced = bool(disp.get("forced")) or ("forced" in title_low)
+            label, _ = resolve_lang_label(tags.get("language", ""), tags.get("title", ""), f"Sub {s_idx + 1}")
+            sub_candidates.append({
                 "index": s_idx,
                 "label": label,
                 "codec": codec,
+                "is_forced": is_forced,
             })
         s_idx += 1
+
+    dedup_subs: dict[str, dict] = {}
+    for cand in sub_candidates:
+        key = cand["label"].strip().lower()
+        existing = dedup_subs.get(key)
+        if not existing or (existing["is_forced"] and not cand["is_forced"]):
+            dedup_subs[key] = cand
+
+    subtitles = [
+        {"index": v["index"], "label": v["label"], "codec": v["codec"]}
+        for v in dedup_subs.values()
+    ]
 
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
     compat = bool(first_codec and first_codec not in NATIVE_AUDIO_CODECS)
@@ -2569,12 +2601,8 @@ async def yplay_play_stream(
 
 
 @app.get("/api/yplay/sub/{item_ref}/{sub_idx}.vtt")
-async def yplay_sub_vtt(
-    item_ref: str,
-    sub_idx: int,
-    t: float = 0.0,
-    dur: float = 180.0,
-):
+async def yplay_sub_vtt(item_ref: str, sub_idx: int):
+    """Extracts the complete subtitle track once to WebVTT and caches it in RAM + disk."""
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
@@ -2583,27 +2611,55 @@ async def yplay_sub_vtt(
         raise HTTPException(status_code=404, detail="Movie not found")
 
     item_id = item["id"]
-    start_sec = max(0.0, float(t or 0.0))
-    win_sec = min(240.0, max(30.0, float(dur or 180.0)))
-    cmd = [
-        "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-ss", f"{start_sec:.2f}",
-        "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
-        "-t", f"{win_sec:.2f}",
-        "-vn", "-an",
-        "-map", f"0:s:{max(0, sub_idx)}",
-        "-f", "webvtt",
-        "pipe:1",
-    ]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
-        vtt = out.decode("utf-8", errors="ignore") if out else "WEBVTT\n\n"
-    except Exception:
-        vtt = "WEBVTT\n\n"
+    s_idx = max(0, int(sub_idx))
+    cache_key = (item_id, s_idx)
 
-    return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
+    if cache_key in MEM_SUB_CACHE:
+        return Response(content=MEM_SUB_CACHE[cache_key], media_type="text/vtt", headers={"Cache-Control": "public, max-age=3600"})
+
+    disk_vtt = sub_cache_path(item_id, s_idx)
+    if disk_vtt.exists():
+        vtt = await asyncio.to_thread(disk_vtt.read_text, encoding="utf-8", errors="ignore")
+        if vtt.strip().startswith("WEBVTT"):
+            MEM_SUB_CACHE[cache_key] = vtt
+            return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "public, max-age=3600"})
+
+    lock = SUB_EXTRACT_LOCKS.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        if cache_key in MEM_SUB_CACHE:
+            return Response(content=MEM_SUB_CACHE[cache_key], media_type="text/vtt", headers={"Cache-Control": "public, max-age=3600"})
+        if disk_vtt.exists():
+            vtt = await asyncio.to_thread(disk_vtt.read_text, encoding="utf-8", errors="ignore")
+            if vtt.strip().startswith("WEBVTT"):
+                MEM_SUB_CACHE[cache_key] = vtt
+                return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "public, max-age=3600"})
+
+        cmd = [
+            "ffmpeg", "-nostdin", "-loglevel", "error",
+            "-vn", "-an",
+            "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
+            "-map", f"0:s:{s_idx}",
+            "-c:s", "webvtt",
+            "-f", "webvtt",
+            "pipe:1",
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=45)
+            vtt = out.decode("utf-8", errors="ignore") if out else ""
+        except Exception:
+            vtt = ""
+
+        if "-->" not in vtt:
+            vtt = "WEBVTT\n\n"
+        else:
+            MEM_SUB_CACHE[cache_key] = vtt
+            tmp_vtt = disk_vtt.with_suffix(f".{os.getpid()}.tmp")
+            await asyncio.to_thread(tmp_vtt.write_text, vtt, encoding="utf-8")
+            await asyncio.to_thread(os.replace, tmp_vtt, disk_vtt)
+
+        return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "public, max-age=3600"})
