@@ -53,7 +53,7 @@
       user-select: none;
     }
 
-    /* 100% Fullscreen Video Stage + VLC Aspect Modes */
+    /* 100% Fullscreen Video Stage + VLC Screen Modes */
     .stage {
       position: fixed;
       inset: 0;
@@ -62,25 +62,28 @@
       height: 100dvh;
       background: #000;
       overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
     video {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: contain !important;
       display: block;
       background: #000;
       border: 0 !important;
       opacity: 0;
-      transform-origin: center center;
+      transform-origin: center center !important;
       transition: transform 0.16s ease;
     }
 
     video.has-frame { opacity: 1; }
-    video.mode-fit { object-fit: contain; transform: scale(1); }
-    video.mode-stretch { object-fit: fill; transform: scale(1); }
-    video.mode-fill { object-fit: cover; transform: scale(1); }
-    video.mode-zoom { object-fit: contain; transform: scale(1.22); }
+    video.mode-fit { object-fit: contain !important; transform: scale(1) !important; }
+    video.mode-stretch { object-fit: fill !important; transform: scale(1) !important; }
+    video.mode-fill { object-fit: cover !important; transform: scale(1) !important; }
+    video.mode-zoom { object-fit: contain !important; transform: scale(1.25) !important; }
 
     /* Full-Black System Shutdown Alert Screen */
     .gate-screen {
@@ -154,20 +157,21 @@
       line-height: 1.48;
     }
 
-    /* Clean Original White Center Loader Ring */
+    /* Clean White Center Loader Ring */
     .center-loader {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 56px;
-      height: 56px;
+      width: 58px;
+      height: 58px;
       border-radius: 50%;
-      background: rgba(10, 13, 20, 0.65);
+      background: rgba(10, 14, 22, 0.76);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
       display: flex;
       align-items: center;
       justify-content: center;
-      z-index: 19;
+      z-index: 21;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.14s ease;
@@ -182,7 +186,7 @@
       width: 30px;
       height: 30px;
       border-radius: 50%;
-      border: 2.5px solid rgba(255, 255, 255, 0.2);
+      border: 2.5px solid rgba(255, 255, 255, 0.22);
       border-top-color: #ffffff;
       animation: spinRing 0.72s linear infinite;
     }
@@ -191,19 +195,20 @@
       to { transform: rotate(360deg); }
     }
 
-    /* Double-Back Exit Toast & VLC Aspect Pill */
+    /* Double-Back Exit Toast & VLC Screen Pill */
     .exit-toast,
     .aspect-toast {
       position: fixed;
       left: 50%;
       z-index: 80;
-      background: rgba(14, 18, 26, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(12, 16, 24, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.24);
       color: #fff;
       font-size: 0.86rem;
       font-weight: 800;
       padding: 9px 20px;
       border-radius: 99px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.14s ease, transform 0.14s ease;
@@ -256,13 +261,14 @@
       position: absolute;
       top: 50%;
       transform: translateY(-50%);
-      background: rgba(14, 18, 26, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(12, 16, 24, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.24);
       color: #fff;
       font-size: 0.95rem;
       font-weight: 800;
       padding: 11px 18px;
       border-radius: 99px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
       z-index: 18;
       opacity: 0;
       pointer-events: none;
@@ -368,9 +374,10 @@
       width: 44px;
       height: 44px;
       border-radius: 50%;
-      background: rgba(255, 255, 255, 0.13);
+      background: rgba(14, 18, 26, 0.78);
       color: #fff;
-      border: 1.5px solid rgba(255, 255, 255, 0.16);
+      border: 1.5px solid rgba(255, 255, 255, 0.24);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -384,6 +391,7 @@
       font-size: clamp(0.98rem, 2.2vw, 1.32rem);
       font-weight: 800;
       color: #fff;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -392,6 +400,7 @@
     .hud-sub {
       font-size: 0.78rem;
       color: #cbd5e1;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
       margin-top: 2px;
     }
 
@@ -446,7 +455,7 @@
       background: var(--accent);
     }
 
-    /* Original Clean Center Play/Pause Button (YPlay Only — Always Pre-Focused) */
+    /* High-Contrast Center Play/Pause Button (Visible even on bright white frames, hides during buffering) */
     .center-play-btn {
       position: absolute;
       top: 50%;
@@ -455,18 +464,34 @@
       width: 64px;
       height: 64px;
       border-radius: 50%;
-      background: rgba(15, 18, 26, 0.78);
-      border: 1.5px solid rgba(255, 255, 255, 0.2);
-      color: #fff;
+      background: rgba(10, 14, 22, 0.86);
+      border: 2px solid rgba(255, 255, 255, 0.34);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.78);
+      color: #ffffff;
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       z-index: 20;
+      opacity: 1;
+      transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease;
     }
 
-    .center-play-btn.buffering svg {
-      opacity: 0.35;
+    .center-play-btn svg {
+      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
+    }
+
+    .center-play-btn.loading-hide {
+      opacity: 0 !important;
+      pointer-events: none;
+    }
+
+    .center-play-btn:focus,
+    .center-play-btn:focus-visible,
+    .center-play-btn:hover {
+      background: rgba(12, 16, 26, 0.95) !important;
+      border-color: #ffffff !important;
+      box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65), 0 8px 28px rgba(0, 0, 0, 0.88) !important;
     }
 
     /* Bottom Controls & Fast GPU-Accelerated Progress Bar */
@@ -488,6 +513,7 @@
       font-size: 0.8rem;
       font-weight: 700;
       color: #f1f5f9;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
       font-variant-numeric: tabular-nums;
       min-width: 48px;
     }
@@ -509,7 +535,7 @@
       width: 100%;
       height: 4px;
       border-radius: 99px;
-      background: rgba(255, 255, 255, 0.26);
+      background: rgba(255, 255, 255, 0.28);
       overflow: hidden;
       transition: height 0.1s ease, background 0.1s ease;
     }
@@ -518,7 +544,7 @@
     .yt-track-wrap:focus-visible .yt-track-bg,
     .yt-track-wrap.scrubbing .yt-track-bg {
       height: 7px;
-      background: rgba(255, 255, 255, 0.42);
+      background: rgba(255, 255, 255, 0.44);
     }
 
     .yt-track-fill {
@@ -594,9 +620,10 @@
     }
 
     .ctrl-btn {
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(14, 18, 26, 0.78);
       color: #fff;
-      border: 1.5px solid rgba(255, 255, 255, 0.12);
+      border: 1.5px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
       padding: 8px 14px;
       border-radius: 11px;
       font-size: 0.82rem;
@@ -623,7 +650,7 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      min-width: 126px;
+      min-width: 118px;
       max-height: 220px;
       overflow-y: auto;
       opacity: 0;
@@ -657,7 +684,7 @@
       color: #fff;
     }
 
-    /* Left Slide-Over Side Drawer */
+    /* Left Slide-Over Side Drawer (No Branding, Corner-Safe Spacing) */
     .drawer-backdrop {
       position: fixed;
       inset: 0;
@@ -690,41 +717,24 @@
     .side-drawer.open { transform: translate3d(0, 0, 0); }
 
     .drawer-head {
-      padding: 16px 16px 12px;
+      padding: max(20px, env(safe-area-inset-top)) 16px 14px 18px;
       border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
       flex-shrink: 0;
     }
 
-    .drawer-brand-row {
+    .drawer-tabs {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
+      gap: 10px;
     }
-
-    .drawer-brand {
-      font-size: 1.05rem;
-      font-weight: 900;
-      letter-spacing: 0.4px;
-      color: #fff;
-    }
-
-    .drawer-brand span { color: var(--accent); }
-
-    .drawer-hint { font-size: 0.72rem; color: var(--muted); }
-
-    .drawer-tabs { display: flex; gap: 8px; }
 
     .d-tab {
       flex: 1;
-      padding: 10px 12px;
-      border-radius: 10px;
+      padding: 11px 12px;
+      border-radius: 11px;
       background: rgba(255, 255, 255, 0.06);
       border: 1.5px solid transparent;
       color: var(--muted);
-      font-size: 0.86rem;
+      font-size: 0.88rem;
       font-weight: 800;
       display: flex;
       align-items: center;
@@ -734,7 +744,7 @@
     }
 
     .d-tab.active {
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.15);
       color: #fff;
     }
 
@@ -753,7 +763,7 @@
       overflow-y: auto;
       overscroll-behavior: contain;
       will-change: scroll-position;
-      padding: 14px 14px 44px;
+      padding: 14px 16px 44px 18px;
     }
 
     .list-pane {
@@ -911,13 +921,6 @@
       border-color: rgba(255, 255, 255, 0.85) !important;
     }
 
-    .center-play-btn:focus,
-    .center-play-btn:focus-visible,
-    .center-play-btn:hover {
-      background: rgba(255, 255, 255, 0.24) !important;
-      border-color: rgba(255, 255, 255, 0.85) !important;
-    }
-
     @keyframes clickBounce {
       0% { transform: scale(1.04); }
       40% { transform: scale(0.92); }
@@ -965,7 +968,6 @@
     }
     body.mobile-client .side-drawer {
       width: min(340px, 85vw);
-      padding-top: env(safe-area-inset-top);
       padding-bottom: env(safe-area-inset-bottom);
     }
     body.mobile-client .yt-track-wrap {
@@ -980,10 +982,10 @@
   <div class="stage" id="stage" tabindex="-1">
     <video id="video" class="mode-fit" tabindex="-1" playsinline preload="auto"></video>
 
-    <!-- Original Clean White Center Loader Ring -->
+    <!-- Clean White Center Loader Ring -->
     <div id="centerLoader" class="center-loader show"></div>
 
-    <!-- Double-Back Exit Toast & VLC Aspect Pill -->
+    <!-- Double-Back Exit Toast & VLC Screen Pill -->
     <div id="exitToast" class="exit-toast">Press Back again to exit</div>
     <div id="aspectToast" class="aspect-toast">Screen: Fit</div>
 
@@ -1033,11 +1035,11 @@
         </div>
       </div>
 
-      <!-- Center Play/Pause (YPlay Only — Always Pre-Focused) -->
+      <!-- High-Contrast Center Play/Pause (YPlay Only — Hides cleanly during buffering) -->
       <button id="centerPlayBtn" class="center-play-btn hidden" onclick="event.stopPropagation(); toggleVodPlay();"></button>
 
       <div class="hud-bottom" onclick="event.stopPropagation()">
-        <!-- Fast GPU-Accelerated YouTube Progress Bar (YPlay Only) -->
+        <!-- Fast GPU-Accelerated Progress Bar (YPlay Only) -->
         <div id="progressRow" class="yt-progress-row hidden">
           <span id="curTxt" class="time-lbl">00:00</span>
           <div id="progressBar" class="yt-track-wrap" tabindex="0" role="slider" aria-label="Seek timeline">
@@ -1076,7 +1078,7 @@
             </div>
 
             <div id="qualWrap" class="pop-wrap hidden">
-              <button id="qualBtn" class="ctrl-btn" onclick="triggerBounce(this); togglePop('qualMenu');">Auto</button>
+              <button id="qualBtn" class="ctrl-btn" onclick="triggerBounce(this); togglePop('qualMenu');">720p</button>
               <div id="qualMenu" class="pop-menu"></div>
             </div>
 
@@ -1110,14 +1112,10 @@
     </div>
   </div>
 
-  <!-- Slide-Over Side Menu Drawer -->
+  <!-- Slide-Over Side Menu Drawer (No Branding, Corner-Safe Spacing) -->
   <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeDrawer(true)"></div>
   <aside id="sideDrawer" class="side-drawer" tabindex="-1" aria-label="Navigation Drawer">
     <div class="drawer-head">
-      <div class="drawer-brand-row">
-        <div class="drawer-brand">Y<span>Stream</span></div>
-        <div id="drawerHint" class="drawer-hint">BACK to Fullscreen</div>
-      </div>
       <div class="drawer-tabs">
         <button id="tabLive" class="d-tab active" onclick="selectDrawerTab('live');">
           <span>Live TV</span>
@@ -1158,7 +1156,7 @@
       eng: "English", en: "English", english: "English"
     };
 
-    /* Strictly detect handheld phone/tablet browser ONLY — NEVER true on Android TV APK, MiTV, or Smart TVs */
+    /* Strictly detect handheld phone browser ONLY — NEVER true on Android TV APK, MiTV, or Smart TVs */
     function isMobilePhoneBrowser() {
       if (window.YStreamNative) return false;
       const ua = navigator.userAgent || "";
@@ -1174,8 +1172,6 @@
     const IS_MOBILE_CLIENT = isMobilePhoneBrowser();
     if (IS_MOBILE_CLIENT) {
       document.body.classList.add("mobile-client");
-      const hintEl = document.getElementById("drawerHint");
-      if (hintEl) hintEl.textContent = "Tap outside to close";
     }
 
     /* Persistent Individual Device ID & Hardware Model Detection */
@@ -1318,7 +1314,7 @@
       { id: "fit", label: "Fit", desc: "Fit (Original)" },
       { id: "stretch", label: "Stretch", desc: "Stretch (Full Screen)" },
       { id: "fill", label: "Fill", desc: "Fill (Crop)" },
-      { id: "zoom", label: "Zoom", desc: "Zoom (122%)" }
+      { id: "zoom", label: "Zoom", desc: "Zoom (125%)" }
     ];
     let aspectIdx = 0;
     let aspectToastTimer = null;
@@ -1343,7 +1339,7 @@
       resetHudTimer(4200);
     }
 
-    /* Mobile-Only Landscape Fullscreen Button (Created dynamically ONLY on phones — 0% chance on TV) */
+    /* Mobile-Only Landscape Fullscreen Button (Created dynamically ONLY on handheld phones) */
     let mobFsBtn = null;
     let mobileLandscapeActive = false;
 
@@ -1465,6 +1461,37 @@
       if (!s) return "";
       if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("assets/")) return s;
       return `assets/${s}`;
+    }
+
+    /* Normalize YPlay quality label cleanly (4K / 2K / 1080p / 720p / 480p / 360p) */
+    function normalizeVodQualityLabel(item) {
+      if (!item) return "720p";
+      const q = String(item.quality || "").trim();
+      if (/^(4K|2K|1080p|720p|480p|360p)$/i.test(q)) {
+        return q.toUpperCase() === "4K" ? "4K" : (q.toUpperCase() === "2K" ? "2K" : q.toLowerCase());
+      }
+      const w = Number(item.width || 0);
+      const h = Number(item.height || 0);
+      if (w >= 3200 || h >= 1800) return "4K";
+      if (w >= 2200 || h >= 1200) return "2K";
+      if (w >= 1600 || h >= 900) return "1080p";
+      if (w >= 1100 || h >= 600) return "720p";
+      if (w >= 720 || h >= 400) return "480p";
+      if (w >= 480 || h >= 300) return "360p";
+
+      const title = String(item.title || "").toLowerCase();
+      if (/\b(2160p|4k|uhd)\b/.test(title)) return "4K";
+      if (/\b(1440p|2k|qhd)\b/.test(title)) return "2K";
+      if (/\b(1080p|fhd)\b/.test(title)) return "1080p";
+      if (/\b(720p|hd)\b/.test(title)) return "720p";
+      if (/\b(480p|sd)\b/.test(title)) return "480p";
+      if (/\b360p\b/.test(title)) return "360p";
+      return "720p";
+    }
+
+    function qualityRank(label) {
+      const map = { "4K": 2160, "2K": 1440, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360 };
+      return map[label] || 720;
     }
 
     /* =========================================================================
@@ -1808,27 +1835,32 @@
       el.classList.add("click-bounce");
     }
 
+    /* Clean Buffering State: Hides Play/Pause button & spins crisp white ring */
     function showLoading(immediate = false) {
       if (isSystemStopped) return;
       clearTimeout(loadDebounce);
-      const applySpin = () => {
-        if (isSystemStopped || playerError.classList.contains("show")) return;
-        if (!isLive && isHudVisible()) {
-          centerLoader.classList.remove("show");
-          centerPlayBtn.classList.add("buffering");
-        } else {
-          centerPlayBtn.classList.remove("buffering");
-          centerLoader.classList.add("show");
-        }
-      };
-      if (immediate) applySpin();
-      else loadDebounce = setTimeout(applySpin, 220);
+      if (immediate) {
+        centerLoader.classList.add("show");
+        centerPlayBtn.classList.add("loading-hide");
+      } else {
+        loadDebounce = setTimeout(() => {
+          if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped) {
+            centerLoader.classList.add("show");
+            centerPlayBtn.classList.add("loading-hide");
+          }
+        }, 200);
+      }
     }
 
     function hideLoading() {
       clearTimeout(loadDebounce);
       centerLoader.classList.remove("show");
-      centerPlayBtn.classList.remove("buffering");
+      centerPlayBtn.classList.remove("loading-hide");
+      if (!IS_MOBILE_CLIENT && !isLive && isHudVisible() && !hasOpenPop() && !isScrubbing && !drawerOpen) {
+        if (!document.activeElement || document.activeElement === document.body || document.activeElement === stage) {
+          centerPlayBtn.focus({ preventScroll: true });
+        }
+      }
     }
 
     function syncIcons() {
@@ -1968,17 +2000,15 @@
     function showHud(preferredFocus = null, autoHideMs = 4200) {
       if (drawerOpen || isSystemStopped) return;
       hud.classList.add("visible");
-      if (centerLoader.classList.contains("show") && !isLive) {
-        centerLoader.classList.remove("show");
-        centerPlayBtn.classList.add("buffering");
-      }
       if (!isLive) {
         renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
       }
       if (!IS_MOBILE_CLIENT) {
         const defaultTarget = isLive ? menuBtn : centerPlayBtn;
         const target = getBestHudFocus(preferredFocus || defaultTarget);
-        target.focus({ preventScroll: true });
+        if (!target.classList.contains("loading-hide")) {
+          target.focus({ preventScroll: true });
+        }
       }
       resetHudTimer(autoHideMs);
     }
@@ -1987,10 +2017,6 @@
       exitScrubMode(false);
       closeAllPops();
       hud.classList.remove("visible");
-      if (centerPlayBtn.classList.contains("buffering")) {
-        centerPlayBtn.classList.remove("buffering");
-        centerLoader.classList.add("show");
-      }
       if (document.activeElement && hud.contains(document.activeElement)) {
         document.activeElement.blur();
       }
@@ -2100,7 +2126,7 @@
         const num = String(i + 1).padStart(2, "0");
         const isCur = !isLive && String(m.id) === String(activeYPlayId);
         const isErr = m.status === "error";
-        const qStr = m.quality || "HD";
+        const qStr = normalizeVodQualityLabel(m);
         const gbStr = fmtGB(m.file_size);
         const durStr = fmtDurShort(m.duration);
         return `
@@ -2273,11 +2299,11 @@
       qualWrap.classList.remove("hidden");
       const opts = [`<button class="pop-opt ${selectedLiveQuality === "auto" ? "active" : ""}" data-q="auto" onclick="setLiveQuality('auto');">Auto</button>`];
       for (const h of liveAvailableHeights) {
-        const label = h >= 2160 ? "4K" : `${h}p`;
+        const label = h >= 2160 ? "4K" : (h >= 1440 ? "2K" : `${h}p`);
         opts.push(`<button class="pop-opt ${selectedLiveQuality === h ? "active" : ""}" data-q="${h}" onclick="setLiveQuality(${h});">${label}</button>`);
       }
       qualMenu.innerHTML = opts.join("");
-      qualBtn.textContent = selectedLiveQuality === "auto" ? "Auto" : (selectedLiveQuality >= 2160 ? "4K" : `${selectedLiveQuality}p`);
+      qualBtn.textContent = selectedLiveQuality === "auto" ? "Auto" : (selectedLiveQuality >= 2160 ? "4K" : (selectedLiveQuality >= 1440 ? "2K" : `${selectedLiveQuality}p`));
     }
 
     function setLiveQuality(q) {
@@ -2306,18 +2332,29 @@
       resetHudTimer();
     }
 
-    /* YPlay Quality, Deduplicated Audio & Subtitles */
+    /* YPlay Quality Menu: Shows exact file quality (e.g. 720p / 1080p / 2K / 4K) + strictly lower options, zero duplicates */
     function renderVodQualMenu() {
-      const list = [
-        { q: "orig", label: "Original" },
-        { q: "720", label: "720p" },
-        { q: "480", label: "480p" },
-        { q: "360", label: "360p" }
+      const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      const nativeLabel = normalizeVodQualityLabel(item);
+      const nativeRank = qualityRank(nativeLabel);
+
+      const list = [{ q: "orig", label: nativeLabel }];
+      const lowerOptions = [
+        { q: "720", label: "720p", rank: 720 },
+        { q: "480", label: "480p", rank: 480 },
+        { q: "360", label: "360p", rank: 360 }
       ];
+      for (const opt of lowerOptions) {
+        if (opt.rank < nativeRank) {
+          list.push({ q: opt.q, label: opt.label });
+        }
+      }
+
       qualMenu.innerHTML = list.map((x) =>
         `<button class="pop-opt ${vodQuality === x.q ? "active" : ""}" data-q="${x.q}" onclick="setVodQuality('${x.q}');">${x.label}</button>`
       ).join("");
-      qualBtn.textContent = vodQuality === "orig" ? "Orig" : `${vodQuality}p`;
+      const activeEntry = list.find((x) => x.q === vodQuality) || list[0];
+      qualBtn.textContent = activeEntry.label;
     }
 
     function setVodQuality(q) {
@@ -2643,7 +2680,7 @@
       if (transcodeMode) {
         restartYPlayAt(clamped, true);
       } else if (dur > 0) {
-        showLoading(false);
+        showLoading(true);
         try {
           if (typeof video.fastSeek === "function") video.fastSeek(clamped);
           else video.currentTime = clamped;
@@ -2812,9 +2849,13 @@
         hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
+          liveSyncDurationCount: 2,
+          liveMaxLatencyDurationCount: 5,
           maxBufferLength: 10,
           maxMaxBufferLength: 20,
           backBufferLength: 6,
+          maxBufferHole: 0.5,
+          highBufferWatchdogPeriod: 1,
           startFragPrefetch: true
         });
         hls.loadSource(url);
@@ -2934,6 +2975,7 @@
       liveAudioOptions = [];
       selectedLiveAudio = "";
       video.playbackRate = 1;
+      applyAspectMode(0, false);
       lastHudFocusEl = menuBtn;
 
       configureHudMode(false);
@@ -2958,7 +3000,12 @@
 
         const cfg = {
           abr: { enabled: true },
-          streaming: { bufferingGoal: 6, rebufferingGoal: 1.5 }
+          streaming: {
+            bufferingGoal: 4,
+            rebufferingGoal: 0.8,
+            lowLatencyMode: false,
+            jumpLargeGaps: true
+          }
         };
         if (ch.kid && ch.key) {
           cfg.drm = { clearKeys: { [ch.kid]: ch.key } };
@@ -3068,7 +3115,7 @@
       renderYPlayListPane();
 
       const gbStr = fmtGB(item.file_size);
-      const qStr = item.quality || "HD";
+      const qStr = normalizeVodQualityLabel(item);
       transcodeMode = Boolean(item.compat_audio) || vodAudioIdx !== 0 || forceOffset !== null;
 
       hudTitle.textContent = item.title;
@@ -3143,9 +3190,9 @@
 
     video.addEventListener("loadeddata", () => {
       hideError();
-      hideLoading();
-      clearTimeout(channelWatchdogTimer);
-      if (video.videoWidth > 0) video.classList.add("has-frame");
+      if (!isLive && video.videoWidth > 0) {
+        video.classList.add("has-frame");
+      }
     });
 
     video.addEventListener("playing", () => {
@@ -3174,6 +3221,18 @@
     video.addEventListener("waiting", () => {
       if (!video.paused && !isZapping && !isSystemStopped) {
         showLoading(false);
+      }
+    });
+
+    video.addEventListener("stalled", () => {
+      if (!video.paused && !isZapping && !isSystemStopped) {
+        showLoading(false);
+      }
+    });
+
+    video.addEventListener("canplay", () => {
+      if (!video.paused && !isSystemStopped) {
+        hideLoading();
       }
     });
 
@@ -3223,6 +3282,7 @@
         if (Math.abs(rawCur - explicitSeekTarget) <= 45) {
           explicitSeekTarget = -1;
           maxConfirmedPos = rawCur;
+          hideLoading();
         } else {
           return;
         }
@@ -3547,7 +3607,11 @@
           e.preventDefault();
           e.stopPropagation();
           exitScrubMode(false);
-          centerPlayBtn.focus({ preventScroll: true });
+          if (!centerPlayBtn.classList.contains("loading-hide")) {
+            centerPlayBtn.focus({ preventScroll: true });
+          } else {
+            menuBtn.focus({ preventScroll: true });
+          }
           return;
         }
         if (dir === "DOWN") {
@@ -3563,7 +3627,11 @@
       if (active === menuBtn) {
         if (dir === "DOWN" || dir === "RIGHT") {
           e.preventDefault();
-          centerPlayBtn.focus({ preventScroll: true });
+          if (!centerPlayBtn.classList.contains("loading-hide")) {
+            centerPlayBtn.focus({ preventScroll: true });
+          } else {
+            progressBar.focus({ preventScroll: true });
+          }
         } else if (ok) {
           e.preventDefault();
           triggerBounce(menuBtn);
@@ -3606,7 +3674,11 @@
 
       if (dir || ok) {
         e.preventDefault();
-        centerPlayBtn.focus({ preventScroll: true });
+        if (!centerPlayBtn.classList.contains("loading-hide")) {
+          centerPlayBtn.focus({ preventScroll: true });
+        } else {
+          menuBtn.focus({ preventScroll: true });
+        }
       }
     }, true);
 
@@ -3710,7 +3782,7 @@
           await applySystemStopped(data.stopped);
         }
         const nextItems = Array.isArray(data.items) ? data.items : [];
-        const sig = JSON.stringify(nextItems.map((x) => [x.id, x.title, x.quality, x.compat_audio, x.duration, x.status, (x.audio_tracks || []).length, (x.subtitles || []).length]));
+        const sig = JSON.stringify(nextItems.map((x) => [x.id, x.title, x.quality, x.width, x.height, x.compat_audio, x.duration, x.status, (x.audio_tracks || []).length, (x.subtitles || []).length]));
         if (sig !== yplaySig) {
           const prevFocusedYpIdx = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "yplay" && document.activeElement?.dataset?.yp !== undefined)
             ? Number(document.activeElement.dataset.yp)
@@ -3725,10 +3797,11 @@
             if (newIdx >= 0) {
               const item = yplayItems[newIdx];
               const gbStr = fmtGB(item.file_size);
-              const qStr = item.quality || "HD";
+              const qStr = normalizeVodQualityLabel(item);
               hudTitle.textContent = item.title;
               hudSub.textContent = `#${String(newIdx + 1).padStart(2, "0")} • ${qStr} • ${gbStr}`;
               populateYPlayTracks(item);
+              renderVodQualMenu();
               renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
             } else if (yplayItems.length > 0) {
               loadYPlay(0, true);
