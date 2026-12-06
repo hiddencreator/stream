@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 import html
 import json
 import os
@@ -47,10 +48,11 @@ STATE_FILE = DATA_DIR / "system_state.json"
 SESSION_FILE = DATA_DIR / "ystream_bot"
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
-CHUNK_SIZE = 1024 * 1024  # 1 MiB disk cache block
-MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB cap
-DEVICE_ONLINE_TTL = 25  # seconds before device marks offline if no ping
-CLIENT_FAIL_COOLDOWN = 600  # 10 min cooldown for client-failed streams
+CHUNK_SIZE = 1024 * 1024  # 1 MiB block
+MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
+MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache to avoid repeat Telegram hits
+DEVICE_ONLINE_TTL = 25
+CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
@@ -109,6 +111,7 @@ active_play_proc: Optional[asyncio.subprocess.Process] = None
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 msg_cache: dict[str, Message] = {}
+MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
 prewarm_tasks: dict[str, asyncio.Task] = {}
 state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
@@ -906,7 +909,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — INSTANT STREAMING, PROBING, CACHE & PER-DEVICE PROGRESS
+# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & FAST STREAMING
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -916,18 +919,24 @@ def get_library_items() -> list[dict]:
 
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
-    if width >= 3800 or height >= 2100:
+    """
+    Maps widescreen CinemaScope & standard dimensions into clean quality labels
+    (4K, 2K, 1080p, 720p, 480p, 360p) — never outputs arbitrary odd numbers like 268p.
+    """
+    w = int(width or 0)
+    h = int(height or 0)
+    if w >= 3200 or h >= 1800:
         return "4K"
-    if width >= 2500 or height >= 1400:
+    if w >= 2200 or h >= 1200:
         return "2K"
-    if width >= 1900 or height >= 1040:
+    if w >= 1600 or h >= 900:
         return "1080p"
-    if width >= 1260 or height >= 700:
+    if w >= 1100 or h >= 600:
         return "720p"
-    if width >= 800 or height >= 460:
+    if w >= 720 or h >= 400:
         return "480p"
-    if height > 0:
-        return f"{height}p"
+    if w >= 480 or h >= 300:
+        return "360p"
 
     low = (title or "").lower()
     if re.search(r"\b(2160p|4k|uhd)\b", low):
@@ -942,7 +951,7 @@ def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
         return "480p"
     if re.search(r"\b360p\b", low):
         return "360p"
-    return "HD"
+    return "720p"
 
 
 def fmt_bytes(size: int) -> str:
@@ -1029,7 +1038,7 @@ def format_yplay_table_rows(items: list[dict], start_num: int = 1) -> str:
         if m.get("status") == "error":
             lines.append(f"{num_str} {title_str} 🔴")
         else:
-            q_str = str(m.get("quality") or "HD").upper()
+            q_str = detect_quality(m.get("title", ""), int(m.get("width") or 0), int(m.get("height") or 0))
             tracks = m.get("audio_tracks") or []
             lang_cnt = max(1, len({str(t.get("label") or "").lower() for t in tracks if isinstance(t, dict) and t.get("label")})) if tracks else 1
             lines.append(f"{num_str} {title_str}")
@@ -1071,6 +1080,49 @@ def block_path(item_id: str, b_idx: int) -> Path:
     return safe_item_dir(item_id) / f"{b_idx}.blk"
 
 
+def write_block_sync(path: Path, data: bytes):
+    if path.exists():
+        return
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def put_cached_block(item_id: str, b_idx: int, data: bytes):
+    if not data:
+        return
+    key = (item_id, b_idx)
+    if key in MEM_BLOCK_CACHE:
+        MEM_BLOCK_CACHE.move_to_end(key)
+    else:
+        MEM_BLOCK_CACHE[key] = data
+        while len(MEM_BLOCK_CACHE) > MAX_MEM_BLOCKS:
+            MEM_BLOCK_CACHE.popitem(last=False)
+    asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, b_idx), data))
+
+
+async def get_cached_block(item_id: str, b_idx: int) -> Optional[bytes]:
+    key = (item_id, b_idx)
+    hit = MEM_BLOCK_CACHE.get(key)
+    if hit is not None:
+        MEM_BLOCK_CACHE.move_to_end(key)
+        return hit
+    p = block_path(item_id, b_idx)
+    if p.exists():
+        raw = await asyncio.to_thread(p.read_bytes)
+        if raw:
+            MEM_BLOCK_CACHE[key] = raw
+            while len(MEM_BLOCK_CACHE) > MAX_MEM_BLOCKS:
+                MEM_BLOCK_CACHE.popitem(last=False)
+            return raw
+    return None
+
+
+def purge_item_mem_cache(item_id: str):
+    for k in [k for k in MEM_BLOCK_CACHE if k[0] == item_id]:
+        MEM_BLOCK_CACHE.pop(k, None)
+
+
 def delete_item_cache_sync(item_id: str):
     safe = "".join(c for c in item_id if c.isalnum() or c in ("_", "-"))
     p = CACHE_DIR / safe
@@ -1093,14 +1145,6 @@ def remove_item_from_all_device_progress(item_ids: list[str]):
                     changed = True
     if changed:
         write_json(PROGRESS_FILE, prog)
-
-
-def write_block_sync(path: Path, data: bytes):
-    if path.exists():
-        return
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
 
 
 def cleanup_orphan_tmps_sync():
@@ -1139,7 +1183,7 @@ def run_ffprobe_http(item_id: str) -> Optional[dict]:
             "ffprobe", "-v", "error",
             "-analyzeduration", "6000000",
             "-probesize", "6000000",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic",
             "-of", "json",
             f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         ]
@@ -1155,7 +1199,18 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     streams = data.get("streams") or []
     if not streams or not isinstance(streams, list):
         return None
-    v_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), {})
+
+    # Ignore attached cover art thumbnails (mjpeg/png) when picking primary video stream
+    v_stream = next(
+        (
+            s for s in streams
+            if isinstance(s, dict)
+            and s.get("codec_type") == "video"
+            and str(s.get("codec_name") or "").lower() not in ("mjpeg", "png", "webp", "bmp")
+            and not (isinstance(s.get("disposition"), dict) and s["disposition"].get("attached_pic"))
+        ),
+        {},
+    )
     fmt_info = data.get("format") if isinstance(data.get("format"), dict) else {}
 
     audio_tracks = []
@@ -1245,10 +1300,10 @@ def update_library_probe(item_id: str, info: dict):
             if info.get("audio_codec"):
                 row["audio_codec"] = info["audio_codec"]
                 row["compat_audio"] = bool(info["compat_audio"])
-            if info.get("width") and not row.get("width"):
-                row["width"] = info["width"]
-            if info.get("height") and not row.get("height"):
-                row["height"] = info["height"]
+            if info.get("width") and int(info["width"]) > int(row.get("width") or 0):
+                row["width"] = int(info["width"])
+            if info.get("height") and int(info["height"]) > int(row.get("height") or 0):
+                row["height"] = int(info["height"])
             if info.get("duration") and int(info["duration"]) > int(row.get("duration") or 0):
                 row["duration"] = int(info["duration"])
             row["quality"] = detect_quality(
@@ -1314,12 +1369,12 @@ async def cache_span(item: dict, start_block: int, count: int):
         while len(buf) >= CHUNK_SIZE and curr_b <= end_b:
             blk = bytes(buf[:CHUNK_SIZE])
             del buf[:CHUNK_SIZE]
-            await asyncio.to_thread(write_block_sync, block_path(item["id"], curr_b), blk)
+            put_cached_block(item["id"], curr_b, blk)
             curr_b += 1
         if curr_b > end_b:
             break
     if buf and curr_b <= end_b:
-        await asyncio.to_thread(write_block_sync, block_path(item["id"], curr_b), bytes(buf))
+        put_cached_block(item["id"], curr_b, bytes(buf))
 
 
 async def prewarm_head_tail(item: dict):
@@ -1582,7 +1637,7 @@ async def flush_bulk_yplay_upload(uid: int):
     else:
         lines = ["No.  File Title", "----------------------------------------------"]
         for pos, item in added_records:
-            q_str = str(item.get("quality") or "HD").upper()
+            q_str = detect_quality(item.get("title", ""), int(item.get("width") or 0), int(item.get("height") or 0))
             lines.append(f"{str(pos).ljust(4)} {truncate_text(item.get('title') or 'Untitled', 34)}")
             lines.append(f"     {q_str} · 1Lang · 🟢")
         await tg_client.send_message(
@@ -1842,6 +1897,7 @@ async def on_interactive_input(_, msg: Message):
             remove_item_from_all_device_progress(removed_ids)
             for rid in removed_ids:
                 msg_cache.pop(rid, None)
+                purge_item_mem_cache(rid)
                 t = prewarm_tasks.pop(rid, None)
                 if t:
                     t.cancel()
@@ -2338,21 +2394,18 @@ async def yplay_stream(item_ref: str, request: Request):
                 break
 
             b_idx = pos // CHUNK_SIZE
-            b_path = block_path(item_id, b_idx)
-
-            if b_path.exists():
-                raw = await asyncio.to_thread(b_path.read_bytes)
+            cached_raw = await get_cached_block(item_id, b_idx)
+            if cached_raw is not None:
                 b_off = pos % CHUNK_SIZE
-                if b_off < len(raw):
-                    take = min(len(raw) - b_off, end_byte - pos + 1)
-                    yield raw[b_off : b_off + take]
+                if b_off < len(cached_raw):
+                    take = min(len(cached_raw) - b_off, end_byte - pos + 1)
+                    yield cached_raw[b_off : b_off + take]
                     pos += take
                     retries = 0
                     continue
 
             stream_block = b_idx
-            block_start_pos = b_idx * CHUNK_SIZE
-            cursor = block_start_pos
+            cursor = b_idx * CHUNK_SIZE
             buf = bytearray()
             progressed = False
 
@@ -2366,7 +2419,6 @@ async def yplay_stream(item_ref: str, request: Request):
                     if chunk_len == 0:
                         continue
 
-                    # Immediately stream overlapping bytes to client without waiting for 1MB block
                     chunk_end = cursor + chunk_len
                     if pos < chunk_end and pos <= end_byte:
                         s_off = max(0, pos - cursor)
@@ -2378,23 +2430,21 @@ async def yplay_stream(item_ref: str, request: Request):
                             retries = 0
                     cursor = chunk_end
 
-                    # Accumulate 1MB block in background for disk cache
                     buf.extend(chunk)
                     while len(buf) >= CHUNK_SIZE:
                         blk_bytes = bytes(buf[:CHUNK_SIZE])
                         del buf[:CHUNK_SIZE]
-                        asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), blk_bytes))
+                        put_cached_block(item_id, stream_block, blk_bytes)
                         stream_block += 1
 
                     if pos > end_byte:
                         asyncio.create_task(asyncio.to_thread(prune_cache_sync))
                         return
-                    if block_path(item_id, stream_block).exists() and pos >= stream_block * CHUNK_SIZE:
+                    if (item_id, stream_block) in MEM_BLOCK_CACHE and pos >= stream_block * CHUNK_SIZE:
                         break
 
                 if buf:
-                    tail_bytes = bytes(buf)
-                    asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), tail_bytes))
+                    put_cached_block(item_id, stream_block, bytes(buf))
             except Exception as exc:
                 msg_cache.pop(item_id, None)
                 retries += 1
@@ -2442,8 +2492,8 @@ async def yplay_play_stream(
 
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-probesize", "512k",
-        "-analyzeduration", "1000000",
+        "-probesize", "2M",
+        "-analyzeduration", "2000000",
         "-fflags", "+nobuffer+genpts",
     ]
     if seek_sec > 0.1:
