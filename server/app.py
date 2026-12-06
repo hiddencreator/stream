@@ -47,10 +47,10 @@ STATE_FILE = DATA_DIR / "system_state.json"
 SESSION_FILE = DATA_DIR / "ystream_bot"
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
-CHUNK_SIZE = 1024 * 1024  # 1 MiB
+CHUNK_SIZE = 1024 * 1024  # 1 MiB disk cache block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB cap
-DEVICE_ONLINE_TTL = 28  # fallback timeout if tab crashes without firing unload beacon
-CLIENT_FAIL_COOLDOWN = 600  # 10 min cooldown before re-probing a client-failed channel
+DEVICE_ONLINE_TTL = 25  # seconds before device marks offline if no ping
+CLIENT_FAIL_COOLDOWN = 600  # 10 min cooldown for client-failed streams
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
@@ -140,10 +140,7 @@ def is_valid_device_record(did: str, rec) -> bool:
     clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(rec.get("device_id") or did or ""))
     if len(clean_id) < 6:
         return False
-    last_seen = float(rec.get("last_seen") or 0)
-    if last_seen <= 0:
-        return False
-    return True
+    return float(rec.get("last_seen") or 0) > 0
 
 
 def init_stores():
@@ -173,8 +170,21 @@ def init_stores():
 
 
 init_stores()
+DEVICES_MEM: dict[str, dict] = {
+    k: v for k, v in (read_json(DEVICES_FILE, {}) or {}).items() if is_valid_device_record(k, v)
+}
+LAST_DEVICES_FLUSH: float = time.time()
+
 _raw_state = read_json(STATE_FILE, {"stopped": False})
 SYSTEM_STOPPED: bool = bool(_raw_state.get("stopped", False)) if isinstance(_raw_state, dict) else False
+
+
+def flush_devices_to_disk(force: bool = False):
+    global LAST_DEVICES_FLUSH
+    now = time.time()
+    if force or (now - LAST_DEVICES_FLUSH) >= 30.0:
+        LAST_DEVICES_FLUSH = now
+        write_json(DEVICES_FILE, DEVICES_MEM)
 
 
 def broadcast_event(event_type: str = "state", extra: Optional[dict] = None):
@@ -196,8 +206,8 @@ def broadcast_event(event_type: str = "state", extra: Optional[dict] = None):
 def set_system_stopped(stopped: bool):
     global SYSTEM_STOPPED
     SYSTEM_STOPPED = bool(stopped)
-    write_json(STATE_FILE, {"stopped": SYSTEM_STOPPED, "updated_at": int(time.time())})
     broadcast_event("state")
+    write_json(STATE_FILE, {"stopped": SYSTEM_STOPPED, "updated_at": int(time.time())})
 
 
 def get_owner_id() -> int:
@@ -282,12 +292,6 @@ def get_sys_stats() -> dict:
     except Exception:
         pass
 
-    load_1m = 0.0
-    try:
-        load_1m = os.getloadavg()[0]
-    except Exception:
-        pass
-
     disk_used_gb, disk_total_gb = 0.0, 0.0
     try:
         du = shutil.disk_usage("/")
@@ -299,7 +303,6 @@ def get_sys_stats() -> dict:
     return {
         "mem_used_mb": mem_used_mb,
         "mem_total_mb": mem_total_mb,
-        "load_1m": load_1m,
         "disk_used_gb": disk_used_gb,
         "disk_total_gb": disk_total_gb,
     }
@@ -350,7 +353,7 @@ def truncate_text(text: str, max_len: int) -> str:
 
 
 # =============================================================================
-# DEVICE DETECTION & INSTANT LIVE / OFFLINE TRACKING
+# DEVICE DETECTION & IN-MEMORY LIGHTWEIGHT TRACKING
 # =============================================================================
 def classify_device_type(device_id: str, user_agent: str, native_model: str = "") -> str:
     did = str(device_id or "").lower()
@@ -449,17 +452,13 @@ def record_device_activity(
     if len(clean_id) < 6:
         return None
 
-    raw_devs = read_json(DEVICES_FILE, {})
-    if not isinstance(raw_devs, dict):
-        raw_devs = {}
-    raw_devs = {k: v for k, v in raw_devs.items() if is_valid_device_record(k, v)}
-
     now = time.time()
-    rec = raw_devs.get(clean_id)
+    rec = DEVICES_MEM.get(clean_id)
     ua_clean = str(user_agent or "").strip()
     model_clean = str(client_model or "").strip()
     plat_clean = str(platform or "").strip()
     num_clean = max(0, int(media_num or 0)) if media_num is not None else 0
+    state_changed = False
 
     if not isinstance(rec, dict):
         detected_name = detect_device_name(ua_clean, model_clean, plat_clean, clean_id)
@@ -476,6 +475,8 @@ def record_device_activity(
             "media_num": num_clean,
             "playing": truncate_text(playing, 64) if playing else "",
         }
+        DEVICES_MEM[clean_id] = rec
+        state_changed = True
     else:
         if ua_clean:
             rec["user_agent"] = ua_clean[:240]
@@ -491,23 +492,31 @@ def record_device_activity(
                 plat_clean,
                 clean_id,
             )
-            if better:
+            if better and better != cur_name:
                 rec["name"] = better
+                state_changed = True
 
         if not rec.get("device_type"):
             rec["device_type"] = classify_device_type(clean_id, rec.get("user_agent", ua_clean), rec.get("client_model", model_clean))
 
+        if rec.get("explicit_offline"):
+            rec["explicit_offline"] = False
+            state_changed = True
         rec["last_seen"] = now
-        rec["explicit_offline"] = False
-        if activity in ("live", "yplay", "idle"):
-            rec["activity"] = activity
-        if media_num is not None and num_clean > 0:
-            rec["media_num"] = num_clean
-        if playing is not None and str(playing).strip():
-            rec["playing"] = truncate_text(str(playing), 64)
 
-    raw_devs[clean_id] = rec
-    write_json(DEVICES_FILE, raw_devs)
+        if activity in ("live", "yplay", "idle") and rec.get("activity") != activity:
+            rec["activity"] = activity
+            state_changed = True
+        if media_num is not None and num_clean > 0 and rec.get("media_num") != num_clean:
+            rec["media_num"] = num_clean
+            state_changed = True
+        if playing is not None and str(playing).strip():
+            new_play = truncate_text(str(playing), 64)
+            if rec.get("playing") != new_play:
+                rec["playing"] = new_play
+                state_changed = True
+
+    flush_devices_to_disk(force=state_changed)
     return rec
 
 
@@ -515,30 +524,17 @@ def mark_device_offline_now(device_id: str) -> bool:
     clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
     if len(clean_id) < 6:
         return False
-    raw_devs = read_json(DEVICES_FILE, {})
-    if not isinstance(raw_devs, dict):
-        return False
-    rec = raw_devs.get(clean_id)
+    rec = DEVICES_MEM.get(clean_id)
     if not isinstance(rec, dict):
         return False
     rec["explicit_offline"] = True
     rec["last_seen"] = time.time()
-    raw_devs[clean_id] = rec
-    write_json(DEVICES_FILE, raw_devs)
+    flush_devices_to_disk(force=True)
     return True
 
 
 def get_devices_ordered() -> list[dict]:
-    raw = read_json(DEVICES_FILE, {})
-    if not isinstance(raw, dict):
-        write_json(DEVICES_FILE, {})
-        return []
-
-    clean_map = {k: v for k, v in raw.items() if is_valid_device_record(k, v)}
-    if len(clean_map) != len(raw):
-        write_json(DEVICES_FILE, clean_map)
-
-    items = [dict(v) for v in clean_map.values()]
+    items = [dict(v) for k, v in DEVICES_MEM.items() if is_valid_device_record(k, v)]
     items.sort(key=lambda d: int(d.get("created_at") or 0))
     now = time.time()
     for idx, d in enumerate(items, start=1):
@@ -557,7 +553,14 @@ def get_devices_ordered() -> list[dict]:
 
 
 def count_online_devices() -> int:
-    return sum(1 for d in get_devices_ordered() if d.get("is_online"))
+    now = time.time()
+    cnt = 0
+    for k, d in DEVICES_MEM.items():
+        if not is_valid_device_record(k, d):
+            continue
+        if not d.get("explicit_offline", False) and (now - float(d.get("last_seen") or 0)) <= DEVICE_ONLINE_TTL:
+            cnt += 1
+    return cnt
 
 
 def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
@@ -602,7 +605,7 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
 
 
 # =============================================================================
-# /YStream — DEEP STREAM VERIFICATION, CLEARKEY DRM & RECOVERY MONITOR
+# /YStream — FAST STREAM VERIFICATION, CLEARKEY DRM & RECOVERY MONITOR
 # =============================================================================
 def get_channels_sorted() -> list[dict]:
     chans = read_json(CHANNELS_FILE, DEFAULT_CHANNELS)
@@ -613,7 +616,7 @@ def get_channels_sorted() -> list[dict]:
     return valid
 
 
-def fetch_url_text_sync(url: str, timeout: int = 5) -> tuple[int, str]:
+def fetch_url_text_sync(url: str, timeout: int = 4) -> tuple[int, str]:
     req = urllib.request.Request(
         url,
         headers={
@@ -623,19 +626,19 @@ def fetch_url_text_sync(url: str, timeout: int = 5) -> tuple[int, str]:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         code = getattr(resp, "status", 200)
-        body = resp.read(8192).decode("utf-8", errors="ignore")
+        body = resp.read(6144).decode("utf-8", errors="ignore")
         return code, body
 
 
-def verify_playable_with_ffprobe_sync(url: str, timeout: int = 8) -> bool:
+def verify_playable_with_ffprobe_sync(url: str, timeout: int = 5) -> bool:
     try:
         cmd = [
             "ffprobe",
             "-v", "error",
             "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "-rw_timeout", "6000000",
-            "-analyzeduration", "5000000",
-            "-probesize", "5000000",
+            "-rw_timeout", "3500000",
+            "-analyzeduration", "2000000",
+            "-probesize", "1000000",
             "-show_entries", "stream=codec_type",
             "-of", "json",
             url,
@@ -652,7 +655,7 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
     if not url or "offline.ystream.local" in url:
         return "offline"
     try:
-        code, sample = fetch_url_text_sync(url, timeout=5)
+        code, sample = fetch_url_text_sync(url, timeout=4)
         if code < 200 or code >= 400:
             return "offline"
 
@@ -667,13 +670,13 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
                 if ln and not ln.startswith("#"):
                     child_url = urljoin(url, ln)
                     if ".m3u8" in child_url.lower():
-                        c_code, c_body = fetch_url_text_sync(child_url, timeout=5)
+                        c_code, c_body = fetch_url_text_sync(child_url, timeout=4)
                         if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body:
                             return "offline"
                         if "#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys:
                             return "offline"
                     break
-            return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
+            return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
 
         if ".mpd" in low_u:
             if "<MPD" not in sample and "urn:mpeg:dash" not in sample:
@@ -682,9 +685,9 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
                 return "offline"
             if has_drm_keys:
                 return "online"
-            return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
+            return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
 
-        return "online" if verify_playable_with_ffprobe_sync(url, timeout=8) else "offline"
+        return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
     except urllib.error.HTTPError as e:
         if e.code == 403:
             return "geo_blocked"
@@ -777,11 +780,6 @@ def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
 
 
 def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str, str, str, str, str]]]:
-    """
-    Supports:
-    - 3 lines: Name / Stream URL (or playermpd.html?mpd=...&keyId=...&key=...) / logo.webp
-    - 5 lines: Name / Stream URL / logo.webp / ClearKey kid (32-hex) / ClearKey key (32-hex)
-    """
     lines = [ln.strip() for ln in (raw_text or "").strip().splitlines() if ln.strip()]
     if len(lines) not in (3, 5):
         return False, (
@@ -803,7 +801,6 @@ def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str
     if parsed.scheme not in ("http", "https") or not parsed.netloc or " " in url:
         return False, "❌ <b>Invalid Stream Link:</b> Must be a valid <code>http://</code> or <code>https://</code> URL.", None
 
-    # Auto-extract mpd, keyId, and key if user pasted a player wrapper URL (?mpd=...&keyId=...&key=...)
     qs = parse_qs(parsed.query)
     if "mpd" in qs and qs["mpd"]:
         extracted_mpd = qs["mpd"][0].rstrip("?&").strip()
@@ -909,7 +906,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — MEDIA QUALITY, PROBING, CACHE & PER-DEVICE PROGRESS
+# /YPlay — INSTANT STREAMING, PROBING, CACHE & PER-DEVICE PROGRESS
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1140,13 +1137,13 @@ def run_ffprobe_http(item_id: str) -> Optional[dict]:
     try:
         cmd = [
             "ffprobe", "-v", "error",
-            "-analyzeduration", "10000000",
-            "-probesize", "10000000",
+            "-analyzeduration", "6000000",
+            "-probesize", "6000000",
             "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title",
             "-of", "json",
             f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         ]
-        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=14)
+        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=12)
         return json.loads(res)
     except Exception:
         return None
@@ -1286,7 +1283,7 @@ async def kill_active_play_proc():
         if proc and proc.returncode is None:
             try:
                 proc.kill()
-                await proc.wait()
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
             except Exception:
                 pass
 
@@ -1405,7 +1402,7 @@ async def build_status_html() -> str:
     yp_error = yp_total - yp_working
     yp_playing = dev_yplay
 
-    blk_cnt, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
+    _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys = await asyncio.to_thread(get_sys_stats)
     tunnel = await asyncio.to_thread(get_active_tunnel_url)
 
@@ -1540,7 +1537,7 @@ async def cmd_shutdown(_, msg: Message):
             return
         bot_dialog_state.pop(int(msg.from_user.id), None)
         set_system_stopped(True)
-        await kill_active_play_proc()
+        asyncio.create_task(kill_active_play_proc())
         await msg.reply_text(
             "<b>System Shutdown Activated.</b>\nAll TV & Browser screens are now blacked out with the System Shutdown alert.\nSend /resume to continue playback immediately.",
             parse_mode=enums.ParseMode.HTML,
@@ -1914,10 +1911,8 @@ async def on_interactive_input(_, msg: Message):
             if not dev:
                 await msg.reply_text(f"❌ Device <code>#{d_num}</code> not found.", parse_mode=enums.ParseMode.HTML)
                 return
-            raw_devs = read_json(DEVICES_FILE, {})
-            if isinstance(raw_devs, dict):
-                raw_devs.pop(dev.get("device_id"), None)
-                write_json(DEVICES_FILE, raw_devs)
+            DEVICES_MEM.pop(dev.get("device_id"), None)
+            flush_devices_to_disk(force=True)
             bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_device_dashboard_text()
             await msg.reply_text(
@@ -2028,10 +2023,8 @@ async def on_callback(_, cq: CallbackQuery):
         if data.startswith("dev:del_id:"):
             await cq.answer("Removed")
             dev_id = data.split(":", 2)[2]
-            raw_devs = read_json(DEVICES_FILE, {})
-            rec = raw_devs.pop(dev_id, None) if isinstance(raw_devs, dict) else None
-            if isinstance(raw_devs, dict):
-                write_json(DEVICES_FILE, raw_devs)
+            rec = DEVICES_MEM.pop(dev_id, None)
+            flush_devices_to_disk(force=True)
             txt, kb = build_device_dashboard_text()
             dname = rec.get("name") if isinstance(rec, dict) else dev_id
             await safe_edit_message(cq.message, f"🗑 <b>Removed {html.escape(str(dname))}</b>\n\n{txt}", kb)
@@ -2078,6 +2071,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
+    flush_devices_to_disk(force=True)
     await kill_active_play_proc()
     for t in list(prewarm_tasks.values()):
         t.cancel()
@@ -2121,13 +2115,14 @@ async def api_events(request: Request):
 
     async def event_stream():
         try:
+            yield ": " + (" " * 2048) + "\n\n"
             init_payload = json.dumps({"type": "init", "stopped": SYSTEM_STOPPED, "ts": time.time()})
             yield f"data: {init_payload}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    msg = await asyncio.wait_for(q.get(), timeout=15.0)
+                    msg = await asyncio.wait_for(q.get(), timeout=12.0)
                     yield f"data: {msg}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
@@ -2137,11 +2132,14 @@ async def api_events(request: Request):
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
-# --- Instant Online / Offline Device Tracking Endpoints ---
+# --- Lightweight Online / Offline Device Tracking Endpoints ---
 @app.get("/api/device/ping")
 async def device_ping(
     request: Request,
@@ -2184,49 +2182,9 @@ async def device_offline(request: Request, device_id: str = ""):
     return {"ok": ok}
 
 
-@app.post("/api/device/heartbeat")
-async def device_heartbeat(request: Request):
-    try:
-        raw_body = await request.body()
-        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-        if not isinstance(body, dict):
-            body = {}
-    except Exception:
-        body = {}
-
-    raw_id = str(body.get("device_id") or request.query_params.get("device_id") or "")
-    ua = str(request.headers.get("user-agent") or "")
-    native_model = str(body.get("native_model") or body.get("model") or request.query_params.get("model") or "")
-    platform = str(body.get("platform") or request.query_params.get("platform") or "")
-    activity = str(body.get("activity") or request.query_params.get("activity") or "idle")
-    playing = str(body.get("playing") or request.query_params.get("playing") or "")
-    num = int(body.get("num") or request.query_params.get("num") or 0)
-
-    rec = record_device_activity(
-        device_id=raw_id,
-        user_agent=ua,
-        client_model=native_model,
-        platform=platform,
-        activity=activity,
-        playing=playing,
-        media_num=num,
-    )
-    return {
-        "ok": bool(rec),
-        "stopped": SYSTEM_STOPPED,
-        "name": rec.get("name") if rec else "",
-    }
-
-
 # --- Live TV Channels API ---
 @app.get("/api/channels")
-async def api_channels(request: Request, device_id: str = "", model: str = ""):
-    if device_id:
-        record_device_activity(
-            device_id=device_id,
-            user_agent=str(request.headers.get("user-agent") or ""),
-            client_model=model,
-        )
+async def api_channels():
     chans = get_channels_sorted()
     return {
         "stopped": SYSTEM_STOPPED,
@@ -2242,14 +2200,8 @@ async def api_channel_report_error(num: int):
 
 # --- YPlay Library (With Isolated Per-Device Progress) ---
 @app.get("/api/yplay/library")
-async def yplay_library(request: Request, device_id: str = "", model: str = ""):
+async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
-    if clean_did:
-        record_device_activity(
-            device_id=clean_did,
-            user_agent=str(request.headers.get("user-agent") or ""),
-            client_model=model,
-        )
 
     prog_all = read_json(PROGRESS_FILE, {})
     dev_prog = prog_all.get(clean_did, {}) if (clean_did and isinstance(prog_all, dict)) else {}
@@ -2297,18 +2249,9 @@ async def yplay_save_progress(request: Request):
     explicit_seek = bool(body.get("explicit_seek", False))
     completed = bool(body.get("completed", False))
 
-    idx, item = find_yplay_item(item_id)
-    if not item or idx is None:
+    _, item = find_yplay_item(item_id)
+    if not item:
         return {"ok": False}
-
-    record_device_activity(
-        device_id=clean_did,
-        user_agent=str(request.headers.get("user-agent") or ""),
-        client_model=str(body.get("model") or ""),
-        activity="yplay",
-        playing=str(item.get("title") or ""),
-        media_num=idx + 1,
-    )
 
     prog_all = read_json(PROGRESS_FILE, {})
     if not isinstance(prog_all, dict):
@@ -2337,23 +2280,13 @@ async def yplay_save_progress(request: Request):
 
 
 @app.api_route("/api/yplay/stream/{item_ref}", methods=["GET", "HEAD"])
-async def yplay_stream(item_ref: str, request: Request, device_id: str = "", model: str = ""):
+async def yplay_stream(item_ref: str, request: Request):
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
-    idx, item = find_yplay_item(item_ref)
-    if not item or idx is None:
+    _, item = find_yplay_item(item_ref)
+    if not item:
         raise HTTPException(status_code=404, detail="Movie not found in YPlay queue")
-
-    if device_id and request.method == "GET":
-        record_device_activity(
-            device_id=device_id,
-            user_agent=str(request.headers.get("user-agent") or ""),
-            client_model=model,
-            activity="yplay",
-            playing=str(item.get("title") or ""),
-            media_num=idx + 1,
-        )
 
     item_id = item["id"]
     msg = await get_tg_message(item)
@@ -2418,6 +2351,8 @@ async def yplay_stream(item_ref: str, request: Request, device_id: str = "", mod
                     continue
 
             stream_block = b_idx
+            block_start_pos = b_idx * CHUNK_SIZE
+            cursor = block_start_pos
             buf = bytearray()
             progressed = False
 
@@ -2426,55 +2361,54 @@ async def yplay_stream(item_ref: str, request: Request, device_id: str = "", mod
                 async for chunk in tg_client.stream_media(refresh_msg, offset=b_idx):
                     if SYSTEM_STOPPED or await request.is_disconnected():
                         return
+
+                    chunk_len = len(chunk)
+                    if chunk_len == 0:
+                        continue
+
+                    # Immediately stream overlapping bytes to client without waiting for 1MB block
+                    chunk_end = cursor + chunk_len
+                    if pos < chunk_end and pos <= end_byte:
+                        s_off = max(0, pos - cursor)
+                        e_off = min(chunk_len, end_byte - cursor + 1)
+                        if e_off > s_off:
+                            yield chunk[s_off:e_off]
+                            pos += (e_off - s_off)
+                            progressed = True
+                            retries = 0
+                    cursor = chunk_end
+
+                    # Accumulate 1MB block in background for disk cache
                     buf.extend(chunk)
                     while len(buf) >= CHUNK_SIZE:
                         blk_bytes = bytes(buf[:CHUNK_SIZE])
                         del buf[:CHUNK_SIZE]
-                        await asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), blk_bytes)
-
-                        if pos <= end_byte:
-                            cur_off = pos - (stream_block * CHUNK_SIZE)
-                            if 0 <= cur_off < len(blk_bytes):
-                                take = min(len(blk_bytes) - cur_off, end_byte - pos + 1)
-                                yield blk_bytes[cur_off : cur_off + take]
-                                pos += take
-                                progressed = True
-                                retries = 0
-
+                        asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), blk_bytes))
                         stream_block += 1
-                        if pos > end_byte:
-                            asyncio.create_task(asyncio.to_thread(prune_cache_sync))
-                            return
-                        if block_path(item_id, stream_block).exists():
-                            break
 
-                    if block_path(item_id, stream_block).exists():
+                    if pos > end_byte:
+                        asyncio.create_task(asyncio.to_thread(prune_cache_sync))
+                        return
+                    if block_path(item_id, stream_block).exists() and pos >= stream_block * CHUNK_SIZE:
                         break
 
-                if buf and pos <= end_byte:
+                if buf:
                     tail_bytes = bytes(buf)
-                    await asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), tail_bytes)
-                    cur_off = pos - (stream_block * CHUNK_SIZE)
-                    if 0 <= cur_off < len(tail_bytes):
-                        take = min(len(tail_bytes) - cur_off, end_byte - pos + 1)
-                        yield tail_bytes[cur_off : cur_off + take]
-                        pos += take
-                        progressed = True
-                        retries = 0
+                    asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, stream_block), tail_bytes))
             except Exception as exc:
                 msg_cache.pop(item_id, None)
                 retries += 1
                 if retries > 4:
                     print(f"[Stream abort {item_id} at {pos}] {exc}")
                     break
-                await asyncio.sleep(min(2.0, 0.4 * retries))
+                await asyncio.sleep(min(1.5, 0.3 * retries))
                 continue
 
             if not progressed and pos <= end_byte:
                 retries += 1
                 if retries > 4:
                     break
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.3)
 
         asyncio.create_task(asyncio.to_thread(prune_cache_sync))
 
@@ -2488,29 +2422,17 @@ async def yplay_play_stream(
     t: float = 0.0,
     q: str = "orig",
     a: int = 0,
-    device_id: str = "",
-    model: str = "",
 ):
     global active_play_proc
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
-    idx, item = find_yplay_item(item_ref)
-    if not item or idx is None:
+    _, item = find_yplay_item(item_ref)
+    if not item:
         raise HTTPException(status_code=404, detail="Movie not found")
 
     if request.method == "HEAD":
         return Response(status_code=200, headers={"Content-Type": "video/mp4", "Cache-Control": "no-store"})
-
-    if device_id:
-        record_device_activity(
-            device_id=device_id,
-            user_agent=str(request.headers.get("user-agent") or ""),
-            client_model=model,
-            activity="yplay",
-            playing=str(item.get("title") or ""),
-            media_num=idx + 1,
-        )
 
     item_id = item["id"]
     seek_sec = max(0.0, float(t or 0.0))
@@ -2518,7 +2440,12 @@ async def yplay_play_stream(
     q_clean = str(q or "orig").lower()
     is_transcode = q_clean in ("720", "480", "360")
 
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
+    cmd = [
+        "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-probesize", "512k",
+        "-analyzeduration", "1000000",
+        "-fflags", "+nobuffer+genpts",
+    ]
     if seek_sec > 0.1:
         if not is_transcode:
             cmd.append("-noaccurate_seek")
@@ -2555,7 +2482,6 @@ async def yplay_play_stream(
         if active_play_proc and active_play_proc.returncode is None:
             try:
                 active_play_proc.kill()
-                await active_play_proc.wait()
             except Exception:
                 pass
         proc = await asyncio.create_subprocess_exec(
@@ -2579,7 +2505,6 @@ async def yplay_play_stream(
             if proc.returncode is None:
                 try:
                     proc.kill()
-                    await proc.wait()
                 except Exception:
                     pass
             if active_play_proc is proc:
