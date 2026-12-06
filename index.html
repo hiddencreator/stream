@@ -42,11 +42,6 @@
       display: none !important;
     }
 
-    /* Strictly block mobile fullscreen button on all TVs & Desktops */
-    body:not(.mobile-client) #mobFsBtn {
-      display: none !important;
-    }
-
     html, body {
       width: 100vw;
       height: 100vh;
@@ -58,7 +53,7 @@
       user-select: none;
     }
 
-    /* 100% Fullscreen Video Stage */
+    /* 100% Fullscreen Video Stage + VLC Aspect Modes */
     .stage {
       position: fixed;
       inset: 0;
@@ -77,11 +72,15 @@
       background: #000;
       border: 0 !important;
       opacity: 0;
+      transform-origin: center center;
+      transition: transform 0.16s ease;
     }
 
-    video.has-frame {
-      opacity: 1;
-    }
+    video.has-frame { opacity: 1; }
+    video.mode-fit { object-fit: contain; transform: scale(1); }
+    video.mode-stretch { object-fit: fill; transform: scale(1); }
+    video.mode-fill { object-fit: cover; transform: scale(1); }
+    video.mode-zoom { object-fit: contain; transform: scale(1.22); }
 
     /* Full-Black System Shutdown Alert Screen */
     .gate-screen {
@@ -95,7 +94,7 @@
       padding: 24px;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.18s ease;
+      transition: opacity 0.14s ease;
     }
 
     .gate-screen.show {
@@ -155,15 +154,16 @@
       line-height: 1.48;
     }
 
-    /* Center Loader Ring (Sits cleanly around Center Play/Pause button without blocking focus) */
+    /* Clean Original White Center Loader Ring */
     .center-loader {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 78px;
-      height: 78px;
+      width: 56px;
+      height: 56px;
       border-radius: 50%;
+      background: rgba(10, 13, 20, 0.65);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -179,11 +179,11 @@
 
     .center-loader::after {
       content: "";
-      width: 72px;
-      height: 72px;
+      width: 30px;
+      height: 30px;
       border-radius: 50%;
-      border: 3px solid rgba(255, 255, 255, 0.16);
-      border-top-color: #ff2a36;
+      border: 2.5px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #ffffff;
       animation: spinRing 0.72s linear infinite;
     }
 
@@ -191,26 +191,38 @@
       to { transform: rotate(360deg); }
     }
 
-    /* Double-Back Exit Toast */
-    .exit-toast {
+    /* Double-Back Exit Toast & VLC Aspect Pill */
+    .exit-toast,
+    .aspect-toast {
       position: fixed;
-      bottom: 34px;
       left: 50%;
-      transform: translate3d(-50%, 10px, 0);
       z-index: 80;
-      background: rgba(16, 20, 28, 0.96);
-      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(14, 18, 26, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.22);
       color: #fff;
-      font-size: 0.84rem;
-      font-weight: 700;
+      font-size: 0.86rem;
+      font-weight: 800;
       padding: 9px 20px;
       border-radius: 99px;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.15s ease, transform 0.15s ease;
+      transition: opacity 0.14s ease, transform 0.14s ease;
     }
 
+    .exit-toast {
+      bottom: 34px;
+      transform: translate3d(-50%, 10px, 0);
+    }
     .exit-toast.show {
+      opacity: 1;
+      transform: translate3d(-50%, 0, 0);
+    }
+
+    .aspect-toast {
+      top: 16%;
+      transform: translate3d(-50%, -6px, 0);
+    }
+    .aspect-toast.show {
       opacity: 1;
       transform: translate3d(-50%, 0, 0);
     }
@@ -239,17 +251,17 @@
       white-space: pre-line;
     }
 
-    /* Double-Tap / Quick Seek Pill */
+    /* Quick Seek Pill */
     .seek-flash {
       position: absolute;
       top: 50%;
       transform: translateY(-50%);
-      background: rgba(14, 18, 26, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.26);
+      background: rgba(14, 18, 26, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.22);
       color: #fff;
-      font-size: 1rem;
+      font-size: 0.95rem;
       font-weight: 800;
-      padding: 11px 20px;
+      padding: 11px 18px;
       border-radius: 99px;
       z-index: 18;
       opacity: 0;
@@ -434,17 +446,17 @@
       background: var(--accent);
     }
 
-    /* Center Play/Pause Button (YPlay Only — Always Pre-Focused) */
+    /* Original Clean Center Play/Pause Button (YPlay Only — Always Pre-Focused) */
     .center-play-btn {
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 60px;
-      height: 60px;
+      width: 64px;
+      height: 64px;
       border-radius: 50%;
-      background: rgba(15, 18, 26, 0.84);
-      border: 2px solid rgba(255, 255, 255, 0.24);
+      background: rgba(15, 18, 26, 0.78);
+      border: 1.5px solid rgba(255, 255, 255, 0.2);
       color: #fff;
       display: flex;
       align-items: center;
@@ -453,7 +465,11 @@
       z-index: 20;
     }
 
-    /* Bottom Controls & 60fps GPU-Accelerated YouTube Progress Bar */
+    .center-play-btn.buffering svg {
+      opacity: 0.35;
+    }
+
+    /* Bottom Controls & Fast GPU-Accelerated Progress Bar */
     .hud-bottom {
       display: flex;
       flex-direction: column;
@@ -480,7 +496,7 @@
     .yt-track-wrap {
       position: relative;
       flex: 1;
-      height: 32px;
+      height: 30px;
       display: flex;
       align-items: center;
       cursor: pointer;
@@ -491,9 +507,9 @@
     .yt-track-bg {
       position: relative;
       width: 100%;
-      height: 5px;
+      height: 4px;
       border-radius: 99px;
-      background: rgba(255, 255, 255, 0.28);
+      background: rgba(255, 255, 255, 0.26);
       overflow: hidden;
       transition: height 0.1s ease, background 0.1s ease;
     }
@@ -501,8 +517,8 @@
     .yt-track-wrap:focus .yt-track-bg,
     .yt-track-wrap:focus-visible .yt-track-bg,
     .yt-track-wrap.scrubbing .yt-track-bg {
-      height: 8px;
-      background: rgba(255, 255, 255, 0.44);
+      height: 7px;
+      background: rgba(255, 255, 255, 0.42);
     }
 
     .yt-track-fill {
@@ -513,44 +529,40 @@
       transform: scaleX(0);
       background: #ff2a36;
       will-change: transform;
+      transition: transform 0.08s linear;
     }
 
     .yt-track-thumb {
       position: absolute;
       top: 50%;
       left: 0;
-      width: 16px;
-      height: 16px;
-      margin-left: -8px;
-      margin-top: -8px;
+      width: 15px;
+      height: 15px;
+      margin-left: -7.5px;
+      margin-top: -7.5px;
       border-radius: 50%;
       background: #ff2a36;
-      border: 2.5px solid #fff;
+      border: 2px solid #fff;
       transform: translate3d(0px, 0, 0) scale(0.8);
       will-change: transform;
+      transition: transform 0.08s linear;
       pointer-events: none;
     }
 
-    .yt-track-wrap:focus .yt-track-thumb,
-    .yt-track-wrap:focus-visible .yt-track-thumb {
-      transform: translate3d(var(--thumb-x, 0px), 0, 0) scale(1.22);
-    }
-
-    .yt-track-wrap.scrubbing .yt-track-thumb {
-      transform: translate3d(var(--thumb-x, 0px), 0, 0) scale(1.38);
-      background: #fff;
-      border-color: #ff2a36;
+    .yt-track-wrap.touch-drag .yt-track-fill,
+    .yt-track-wrap.touch-drag .yt-track-thumb {
+      transition: none;
     }
 
     .scrub-bubble {
       position: absolute;
-      bottom: 28px;
+      bottom: 26px;
       left: 0;
-      transform: translate3d(var(--thumb-x, 0px), 0, 0) translateX(-50%);
+      transform: translate3d(0px, 0, 0) translateX(-50%);
       background: #121620;
-      border: 1px solid rgba(255, 255, 255, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       color: #fff;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 800;
       padding: 4px 10px;
       border-radius: 8px;
@@ -871,7 +883,7 @@
       color: #fca5a5;
     }
 
-    /* TV Focus Styles */
+    /* Clean Original White Focus Styles */
     .icon-btn:focus,
     .icon-btn:focus-visible,
     .icon-btn:hover,
@@ -902,9 +914,8 @@
     .center-play-btn:focus,
     .center-play-btn:focus-visible,
     .center-play-btn:hover {
-      background: rgba(229, 9, 20, 0.88) !important;
-      border-color: #ffffff !important;
-      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28) !important;
+      background: rgba(255, 255, 255, 0.24) !important;
+      border-color: rgba(255, 255, 255, 0.85) !important;
     }
 
     @keyframes clickBounce {
@@ -918,7 +929,7 @@
       animation: clickBounce 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
 
-    /* Mobile Touch Optimization & Landscape Fullscreen Button (Mobile Phones/Tablets ONLY) */
+    /* Handheld Mobile Touch Layout Adjustments */
     body.mobile-client .hud {
       padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
@@ -967,13 +978,14 @@
 </head>
 <body>
   <div class="stage" id="stage" tabindex="-1">
-    <video id="video" tabindex="-1" playsinline preload="auto"></video>
+    <video id="video" class="mode-fit" tabindex="-1" playsinline preload="auto"></video>
 
-    <!-- Center Loader Ring -->
+    <!-- Original Clean White Center Loader Ring -->
     <div id="centerLoader" class="center-loader show"></div>
 
-    <!-- Double-Back Exit Toast -->
+    <!-- Double-Back Exit Toast & VLC Aspect Pill -->
     <div id="exitToast" class="exit-toast">Press Back again to exit</div>
+    <div id="aspectToast" class="aspect-toast">Screen: Fit</div>
 
     <!-- Subtitles -->
     <div id="subOverlay" class="sub-overlay"><span id="subText" class="sub-text"></span></div>
@@ -1025,7 +1037,7 @@
       <button id="centerPlayBtn" class="center-play-btn hidden" onclick="event.stopPropagation(); toggleVodPlay();"></button>
 
       <div class="hud-bottom" onclick="event.stopPropagation()">
-        <!-- 60fps GPU-Accelerated YouTube Progress Bar (YPlay Only) -->
+        <!-- Fast GPU-Accelerated YouTube Progress Bar (YPlay Only) -->
         <div id="progressRow" class="yt-progress-row hidden">
           <span id="curTxt" class="time-lbl">00:00</span>
           <div id="progressBar" class="yt-track-wrap" tabindex="0" role="slider" aria-label="Seek timeline">
@@ -1045,6 +1057,11 @@
               <span>Next</span>
             </button>
             <button id="muteBtn" class="ctrl-btn hidden" onclick="triggerBounce(this); toggleMute();"></button>
+            <!-- VLC-Style Single Screen Fit/Stretch/Fill/Zoom Cycle Button (Both Live TV & YPlay) -->
+            <button id="aspectBtn" class="ctrl-btn" aria-label="Screen Mode" onclick="triggerBounce(this); cycleAspectMode();">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h10M7 15h10"/></svg>
+              <span id="aspectLbl">Fit</span>
+            </button>
           </div>
 
           <div class="ctrl-grp" id="rightCtrlGrp">
@@ -1072,9 +1089,6 @@
                 <button class="pop-opt" data-rate="1.5" onclick="setSpeed(1.5);">1.5x</button>
               </div>
             </div>
-
-            <!-- Mobile-Only Landscape Fullscreen Button (Never visible on TV/APK) -->
-            <button id="mobFsBtn" class="ctrl-btn hidden" aria-label="Landscape Fullscreen" onclick="triggerBounce(this); toggleMobileLandscapeFullscreen();"></button>
           </div>
         </div>
       </div>
@@ -1144,15 +1158,17 @@
       eng: "English", en: "English", english: "English"
     };
 
-    /* Detect Handheld Phone/Tablet Browser ONLY (Strictly excludes Android TV APK, WebView, MiTV & Smart TVs) */
+    /* Strictly detect handheld phone/tablet browser ONLY — NEVER true on Android TV APK, MiTV, or Smart TVs */
     function isMobilePhoneBrowser() {
       if (window.YStreamNative) return false;
       const ua = navigator.userAgent || "";
-      const isTvOrWebView = /; wv\)|smart-?tv|googletv|android tv|appletv|hbbtv|netcast|viera|bravia|tizen|webos|roku|aft|mitv|mibox|shield|chromecast|crkey|oneplus tv|realme tv/i.test(ua);
-      if (isTvOrWebView) return false;
-      const isHandheldUa = /android.*mobile|iphone|ipod|ipad|windows phone|blackberry|opera mini/i.test(ua);
-      const isCoarseTouch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-      return Boolean(isHandheldUa && isCoarseTouch);
+      if (/; wv\)|smart-?tv|googletv|android tv|appletv|hbbtv|netcast|viera|bravia|tizen|webos|roku|aft|mitv|mibox|shield|chromecast|crkey|oneplus tv|realme tv/i.test(ua)) {
+        return false;
+      }
+      const isPhoneUa = /iphone|ipod|ipad|android.*mobile|windows phone|blackberry|opera mini/i.test(ua);
+      const isCoarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      const minSide = Math.min(window.screen.width || 9999, window.screen.height || 9999);
+      return Boolean(isPhoneUa && isCoarse && minSide <= 600);
     }
 
     const IS_MOBILE_CLIENT = isMobilePhoneBrowser();
@@ -1162,7 +1178,7 @@
       if (hintEl) hintEl.textContent = "Tap outside to close";
     }
 
-    /* Persistent Individual Device ID & Deep Hardware Model Detection */
+    /* Persistent Individual Device ID & Hardware Model Detection */
     function readCookie(name) {
       const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
       return m ? decodeURIComponent(m[1]) : "";
@@ -1246,6 +1262,7 @@
     const shutdownScreen = document.getElementById("shutdownScreen");
     const centerLoader = document.getElementById("centerLoader");
     const exitToast = document.getElementById("exitToast");
+    const aspectToast = document.getElementById("aspectToast");
     const dishOsd = document.getElementById("dishOsd");
     const dishNum = document.getElementById("dishNum");
     const dishName = document.getElementById("dishName");
@@ -1273,6 +1290,8 @@
     const durTxt = document.getElementById("durTxt");
     const nextBtn = document.getElementById("nextBtn");
     const muteBtn = document.getElementById("muteBtn");
+    const aspectBtn = document.getElementById("aspectBtn");
+    const aspectLbl = document.getElementById("aspectLbl");
     const langWrap = document.getElementById("langWrap");
     const langBtn = document.getElementById("langBtn");
     const langMenu = document.getElementById("langMenu");
@@ -1284,7 +1303,6 @@
     const qualMenu = document.getElementById("qualMenu");
     const speedWrap = document.getElementById("speedWrap");
     const speedBtn = document.getElementById("speedBtn");
-    const mobFsBtn = document.getElementById("mobFsBtn");
     const drawerBackdrop = document.getElementById("drawerBackdrop");
     const sideDrawer = document.getElementById("sideDrawer");
     const drawerScroll = document.getElementById("drawerScroll");
@@ -1293,28 +1311,46 @@
     const liveListPane = document.getElementById("liveListPane");
     const yplayListPane = document.getElementById("yplayListPane");
 
-    /* Mobile-Only Landscape Fullscreen Toggle (Never visible on TV) */
+    /* =========================================================================
+       VLC-STYLE SCREEN ASPECT RATIO CYCLE (Fit -> Stretch -> Fill -> Zoom)
+    ========================================================================= */
+    const ASPECT_MODES = [
+      { id: "fit", label: "Fit", desc: "Fit (Original)" },
+      { id: "stretch", label: "Stretch", desc: "Stretch (Full Screen)" },
+      { id: "fill", label: "Fill", desc: "Fill (Crop)" },
+      { id: "zoom", label: "Zoom", desc: "Zoom (122%)" }
+    ];
+    let aspectIdx = 0;
+    let aspectToastTimer = null;
+
+    function applyAspectMode(idx, showBanner = true) {
+      aspectIdx = idx % ASPECT_MODES.length;
+      const mode = ASPECT_MODES[aspectIdx];
+      video.classList.remove("mode-fit", "mode-stretch", "mode-fill", "mode-zoom");
+      video.classList.add(`mode-${mode.id}`);
+      if (aspectLbl) aspectLbl.textContent = mode.label;
+      if (showBanner) {
+        aspectToast.textContent = `Screen: ${mode.desc}`;
+        aspectToast.classList.add("show");
+        clearTimeout(aspectToastTimer);
+        aspectToastTimer = setTimeout(() => aspectToast.classList.remove("show"), 1100);
+      }
+    }
+
+    function cycleAspectMode() {
+      applyAspectMode(aspectIdx + 1, true);
+      lastHudFocusEl = aspectBtn;
+      resetHudTimer(4200);
+    }
+
+    /* Mobile-Only Landscape Fullscreen Button (Created dynamically ONLY on phones — 0% chance on TV) */
+    let mobFsBtn = null;
     let mobileLandscapeActive = false;
 
     function syncMobileFsIcon() {
-      if (!IS_MOBILE_CLIENT || !mobFsBtn) return;
+      if (!mobFsBtn) return;
       const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement || mobileLandscapeActive);
       mobFsBtn.innerHTML = `${isFs ? ICONS.fsExit : ICONS.fsEnter}<span>${isFs ? "Exit" : "Full"}</span>`;
-    }
-
-    if (IS_MOBILE_CLIENT && mobFsBtn) {
-      mobFsBtn.classList.remove("hidden");
-      syncMobileFsIcon();
-      document.addEventListener("fullscreenchange", () => {
-        if (!document.fullscreenElement) mobileLandscapeActive = false;
-        syncMobileFsIcon();
-      });
-      document.addEventListener("webkitfullscreenchange", () => {
-        if (!document.webkitFullscreenElement) mobileLandscapeActive = false;
-        syncMobileFsIcon();
-      });
-    } else if (mobFsBtn) {
-      mobFsBtn.remove();
     }
 
     async function toggleMobileLandscapeFullscreen() {
@@ -1342,9 +1378,7 @@
         } catch (_) {}
 
         if (!enteredDocFs && typeof video.webkitEnterFullscreen === "function") {
-          try {
-            video.webkitEnterFullscreen();
-          } catch (_) {}
+          try { video.webkitEnterFullscreen(); } catch (_) {}
         }
       } else {
         mobileLandscapeActive = false;
@@ -1360,6 +1394,27 @@
       }
       syncMobileFsIcon();
       resetHudTimer(4200);
+    }
+
+    if (IS_MOBILE_CLIENT) {
+      mobFsBtn = document.createElement("button");
+      mobFsBtn.id = "mobFsBtn";
+      mobFsBtn.className = "ctrl-btn";
+      mobFsBtn.setAttribute("aria-label", "Fullscreen");
+      mobFsBtn.onclick = () => {
+        triggerBounce(mobFsBtn);
+        toggleMobileLandscapeFullscreen();
+      };
+      document.getElementById("rightCtrlGrp").appendChild(mobFsBtn);
+      syncMobileFsIcon();
+      document.addEventListener("fullscreenchange", () => {
+        if (!document.fullscreenElement) mobileLandscapeActive = false;
+        syncMobileFsIcon();
+      });
+      document.addEventListener("webkitfullscreenchange", () => {
+        if (!document.webkitFullscreenElement) mobileLandscapeActive = false;
+        syncMobileFsIcon();
+      });
     }
 
     /* Application State */
@@ -1413,7 +1468,7 @@
     }
 
     /* =========================================================================
-       ZERO-FAIL DEVICE TELEMETRY & INSTANT TAB-CLOSE OFFLINE BEACON
+       LIGHTWEIGHT DEVICE TELEMETRY & INSTANT TAB-CLOSE OFFLINE BEACON
     ========================================================================= */
     function getCurrentDeviceTelemetry() {
       let activity = "idle";
@@ -1454,7 +1509,7 @@
           t: String(Date.now()),
         });
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 5000);
+        const tid = setTimeout(() => ctrl.abort(), 4500);
         const res = await fetch(`${WORKER_URL}/api/device/ping?${qs.toString()}`, {
           cache: "no-store",
           keepalive: true,
@@ -1474,19 +1529,15 @@
       const url = `${WORKER_URL}/api/device/offline?device_id=${encodeURIComponent(DEVICE_ID)}`;
       let sent = false;
       try {
-        if (navigator.sendBeacon) {
-          sent = navigator.sendBeacon(url, "");
-        }
+        if (navigator.sendBeacon) sent = navigator.sendBeacon(url, "");
       } catch (_) {}
       if (!sent) {
-        try {
-          fetch(url, { method: "POST", keepalive: true }).catch(() => {});
-        } catch (_) {}
+        try { fetch(url, { method: "POST", keepalive: true }).catch(() => {}); } catch (_) {}
       }
     }
 
     /* =========================================================================
-       SYSTEM SHUTDOWN / RESUME HANDLER
+       INSTANT SYSTEM SHUTDOWN / RESUME HANDLER
     ========================================================================= */
     async function applySystemStopped(stopped) {
       const next = Boolean(stopped);
@@ -1554,12 +1605,8 @@
             if (typeof msg.stopped === "boolean") {
               applySystemStopped(msg.stopped);
             }
-            if (msg.type === "channels") {
-              fetchChannels(true);
-            }
-            if (msg.type === "library") {
-              fetchYPlay(true);
-            }
+            if (msg.type === "channels") fetchChannels(true);
+            if (msg.type === "library") fetchYPlay(true);
           } catch (_) {}
         };
         eventSource.onerror = () => {
@@ -1569,7 +1616,7 @@
             if (document.visibilityState === "visible") {
               resolveDirectTunnel().then(connectSystemEvents);
             }
-          }, 3500);
+          }, 3000);
         };
       } catch (_) {}
     }
@@ -1611,7 +1658,7 @@
           return el;
         }
       }
-      return isLive ? menuBtn : centerPlayBtn;
+      return fallback;
     }
 
     /* TV Center-Locked List Scroll */
@@ -1711,12 +1758,10 @@
       }
     });
 
-    /* 60fps Smooth Progress Scrub & Rapid Skip State */
+    /* Fast Smooth Progress Scrub & Rapid Skip State */
     let isScrubbing = false;
     let scrubPreviewSec = 0;
-    let scrubVisualSec = 0;
-    let scrubRafId = null;
-    let scrubAutoCommitTimer = null;
+    let scrubCommitTimer = null;
     let scrubStepCount = 0;
     let scrubLastDir = "";
     let scrubLastAt = 0;
@@ -1766,20 +1811,24 @@
     function showLoading(immediate = false) {
       if (isSystemStopped) return;
       clearTimeout(loadDebounce);
-      if (immediate) {
-        centerLoader.classList.add("show");
-      } else {
-        loadDebounce = setTimeout(() => {
-          if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped) {
-            centerLoader.classList.add("show");
-          }
-        }, 220);
-      }
+      const applySpin = () => {
+        if (isSystemStopped || playerError.classList.contains("show")) return;
+        if (!isLive && isHudVisible()) {
+          centerLoader.classList.remove("show");
+          centerPlayBtn.classList.add("buffering");
+        } else {
+          centerPlayBtn.classList.remove("buffering");
+          centerLoader.classList.add("show");
+        }
+      };
+      if (immediate) applySpin();
+      else loadDebounce = setTimeout(applySpin, 220);
     }
 
     function hideLoading() {
       clearTimeout(loadDebounce);
       centerLoader.classList.remove("show");
+      centerPlayBtn.classList.remove("buffering");
     }
 
     function syncIcons() {
@@ -1919,10 +1968,12 @@
     function showHud(preferredFocus = null, autoHideMs = 4200) {
       if (drawerOpen || isSystemStopped) return;
       hud.classList.add("visible");
+      if (centerLoader.classList.contains("show") && !isLive) {
+        centerLoader.classList.remove("show");
+        centerPlayBtn.classList.add("buffering");
+      }
       if (!isLive) {
-        const cur = maxConfirmedPos || getEffectiveTime();
-        const dur = getEffectiveDuration();
-        renderProgressVisual(cur, dur);
+        renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
       }
       if (!IS_MOBILE_CLIENT) {
         const defaultTarget = isLive ? menuBtn : centerPlayBtn;
@@ -1936,6 +1987,10 @@
       exitScrubMode(false);
       closeAllPops();
       hud.classList.remove("visible");
+      if (centerPlayBtn.classList.contains("buffering")) {
+        centerPlayBtn.classList.remove("buffering");
+        centerLoader.classList.add("show");
+      }
       if (document.activeElement && hud.contains(document.activeElement)) {
         document.activeElement.blur();
       }
@@ -2377,44 +2432,18 @@
       resetHudTimer();
     }
 
-    /* 60fps GPU-Accelerated Progress Bar & Smooth Skip */
+    /* Fast GPU-Accelerated Progress Bar & Rapid Skip */
     function renderProgressVisual(curSec, durSec) {
       const ratio = durSec > 0 ? Math.max(0, Math.min(1, curSec / durSec)) : 0;
       const trackWidth = progressBar.clientWidth || 0;
       const thumbX = ratio * trackWidth;
+      const scale = isScrubbing ? 1.38 : (document.activeElement === progressBar ? 1.22 : 0.78);
       progressFill.style.transform = `scaleX(${ratio})`;
-      progressBar.style.setProperty("--thumb-x", `${thumbX.toFixed(1)}px`);
-      progressThumb.style.transform = `translate3d(${thumbX.toFixed(1)}px, 0, 0) scale(${isScrubbing ? 1.38 : (document.activeElement === progressBar ? 1.22 : 0.85)})`;
+      progressThumb.style.transform = `translate3d(${thumbX.toFixed(1)}px, 0, 0) scale(${scale})`;
+      scrubBubble.style.transform = `translate3d(${thumbX.toFixed(1)}px, 0, 0) translateX(-50%)`;
       scrubBubble.textContent = fmt(curSec);
       curTxt.textContent = fmt(curSec);
       if (durSec > 0) durTxt.textContent = fmt(durSec);
-    }
-
-    function stopScrubAnimation() {
-      if (scrubRafId) {
-        cancelAnimationFrame(scrubRafId);
-        scrubRafId = null;
-      }
-    }
-
-    function runScrubAnimation() {
-      stopScrubAnimation();
-      const stepFrame = () => {
-        if (!isScrubbing) {
-          scrubRafId = null;
-          return;
-        }
-        const dur = getEffectiveDuration();
-        const diff = scrubPreviewSec - scrubVisualSec;
-        if (Math.abs(diff) < 0.35) {
-          scrubVisualSec = scrubPreviewSec;
-        } else {
-          scrubVisualSec += diff * 0.42;
-        }
-        renderProgressVisual(scrubVisualSec, dur);
-        scrubRafId = requestAnimationFrame(stepFrame);
-      };
-      scrubRafId = requestAnimationFrame(stepFrame);
     }
 
     function enterScrubMode() {
@@ -2425,17 +2454,15 @@
       scrubLastDir = "";
       lastHudFocusEl = progressBar;
       scrubPreviewSec = maxConfirmedPos || getEffectiveTime();
-      scrubVisualSec = scrubPreviewSec;
       progressBar.classList.add("scrubbing");
       progressBar.focus({ preventScroll: true });
-      runScrubAnimation();
+      renderProgressVisual(scrubPreviewSec, dur);
       clearTimeout(hudTimer);
     }
 
     function exitScrubMode(commitSeek = false) {
-      clearTimeout(scrubAutoCommitTimer);
-      scrubAutoCommitTimer = null;
-      stopScrubAnimation();
+      clearTimeout(scrubCommitTimer);
+      scrubCommitTimer = null;
       if (!isScrubbing) return;
       const target = Math.round(scrubPreviewSec);
       isScrubbing = false;
@@ -2450,11 +2477,11 @@
       resetHudTimer();
     }
 
-    function stepScrubAccelerated(dir, isRepeat) {
+    function stepScrubAccelerated(dir) {
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       const now = Date.now();
-      if (now - scrubLastAt < 650 && scrubLastDir === dir) {
+      if (now - scrubLastAt < 500 && scrubLastDir === dir) {
         scrubStepCount += 1;
       } else {
         scrubStepCount = 1;
@@ -2463,20 +2490,20 @@
       scrubLastAt = now;
 
       let step = 10;
-      if (scrubStepCount === 2 || scrubStepCount === 3) step = 15;
-      else if (scrubStepCount <= 6) step = 25;
-      else if (scrubStepCount <= 12) step = 45;
-      else if (scrubStepCount <= 20) step = 75;
-      else step = 120;
+      if (scrubStepCount === 2) step = 20;
+      else if (scrubStepCount === 3) step = 30;
+      else if (scrubStepCount <= 6) step = 45;
+      else if (scrubStepCount <= 12) step = 60;
+      else step = 90;
 
       const delta = dir === "RIGHT" ? step : -step;
       scrubPreviewSec = Math.max(0, Math.min(dur - 1, scrubPreviewSec + delta));
-      if (!scrubRafId) runScrubAnimation();
+      renderProgressVisual(scrubPreviewSec, dur);
 
-      clearTimeout(scrubAutoCommitTimer);
-      scrubAutoCommitTimer = setTimeout(() => {
+      clearTimeout(scrubCommitTimer);
+      scrubCommitTimer = setTimeout(() => {
         if (isScrubbing) exitScrubMode(true);
-      }, 600);
+      }, 320);
     }
 
     function scrubFromClientX(clientX) {
@@ -2502,13 +2529,12 @@
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       isScrubbing = true;
-      progressBar.classList.add("scrubbing");
+      progressBar.classList.add("scrubbing", "touch-drag");
       clearTimeout(hudTimer);
       const rect = progressBar.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
       scrubPreviewSec = ratio * dur;
-      scrubVisualSec = scrubPreviewSec;
-      renderProgressVisual(scrubVisualSec, dur);
+      renderProgressVisual(scrubPreviewSec, dur);
     }, { passive: true });
 
     progressBar.addEventListener("touchmove", (e) => {
@@ -2519,12 +2545,12 @@
       const rect = progressBar.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
       scrubPreviewSec = ratio * dur;
-      scrubVisualSec = scrubPreviewSec;
-      renderProgressVisual(scrubVisualSec, dur);
+      renderProgressVisual(scrubPreviewSec, dur);
     }, { passive: true });
 
     progressBar.addEventListener("touchend", (e) => {
       e.stopPropagation();
+      progressBar.classList.remove("touch-drag");
       if (!isScrubbing) return;
       exitScrubMode(true);
     }, { passive: true });
@@ -2597,7 +2623,7 @@
         pendingSeekDelta = 0;
         const latestBase = maxConfirmedPos || getEffectiveTime();
         seekYPlayTo(latestBase + delta);
-      }, 280);
+      }, 220);
     }
 
     function seekYPlayTo(targetSec) {
@@ -2754,7 +2780,7 @@
     async function resolveDirectTunnel() {
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 4500);
+        const tid = setTimeout(() => ctrl.abort(), 4000);
         const res = await fetch(`${WORKER_URL}/health?t=${Date.now()}`, { cache: "no-store", signal: ctrl.signal });
         clearTimeout(tid);
         const data = await res.json();
@@ -2977,11 +3003,10 @@
 
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
       const encId = encodeURIComponent(itemId);
-      const devQs = `device_id=${encodeURIComponent(DEVICE_ID)}&model=${encodeURIComponent(RESOLVED_MODEL)}`;
       if (needsTranscode) {
-        return `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}&${devQs}`;
+        return `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}`;
       }
-      return `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}?${devQs}`;
+      return `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}`;
     }
 
     function restartYPlayAt(targetSec, isExplicit = false) {
@@ -2989,7 +3014,6 @@
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       if (!item) return;
       playSessionId++;
-      /* Keep current frame visible on seek for seamless transition instead of flashing black */
       video.muted = true;
       const clamped = Math.max(0, Math.floor(targetSec));
       const needsTranscode = Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
@@ -3036,6 +3060,7 @@
       subFetchStart = -1;
       subOverlay.classList.remove("show");
       exitScrubMode(false);
+      applyAspectMode(0, false);
       lastHudFocusEl = centerPlayBtn;
 
       populateYPlayTracks(item);
@@ -3281,8 +3306,8 @@
 
     function getVisibleRowButtons() {
       const ids = isLive
-        ? ["menuBtn", "langBtn", "qualBtn"]
-        : ["nextBtn", "muteBtn", "langBtn", "subBtn", "qualBtn", "speedBtn"];
+        ? ["menuBtn", "aspectBtn", "langBtn", "qualBtn"]
+        : ["nextBtn", "muteBtn", "aspectBtn", "langBtn", "subBtn", "qualBtn", "speedBtn"];
       return ids
         .map((id) => document.getElementById(id))
         .filter((el) => el && !el.classList.contains("hidden") && el.closest(".hidden") === null);
@@ -3475,14 +3500,14 @@
         return;
       }
 
-      /* 7. YPLAY PURE FULLSCREEN (Strict Double-Press Quick Seek, Single UP/DOWN/OK Pre-Focuses Play/Pause) */
+      /* 7. YPLAY PURE FULLSCREEN (Strict Double-Press Quick Seek, Single UP/DOWN/OK Pre-Focuses Pause/Play) */
       if (!isHudVisible()) {
         if (dir === "LEFT" || dir === "RIGHT") {
           e.preventDefault();
           if (e.repeat) return;
           const now = Date.now();
           const delta = dir === "LEFT" ? -10 : 10;
-          if (lastRemoteDir === dir && now - lastRemoteDirTime < 450) {
+          if (lastRemoteDir === dir && now - lastRemoteDirTime < 500) {
             lastRemoteDirTime = now;
             queueSeekDelta(delta);
           } else {
@@ -3515,7 +3540,7 @@
           e.preventDefault();
           e.stopPropagation();
           if (!isScrubbing) enterScrubMode();
-          stepScrubAccelerated(dir, e.repeat);
+          stepScrubAccelerated(dir);
           return;
         }
         if (dir === "UP") {
@@ -3614,13 +3639,8 @@
     async function fetchChannels(preserveFocus = true) {
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 6000);
-        const qs = new URLSearchParams({
-          device_id: DEVICE_ID,
-          model: RESOLVED_MODEL,
-          t: String(Date.now()),
-        });
-        const res = await fetch(`${WORKER_URL}/api/channels?${qs.toString()}`, {
+        const tid = setTimeout(() => ctrl.abort(), 5500);
+        const res = await fetch(`${WORKER_URL}/api/channels?t=${Date.now()}`, {
           cache: "no-store",
           signal: ctrl.signal,
         });
@@ -3676,16 +3696,14 @@
     async function fetchYPlay(preserveDrawerFocus = true) {
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 8000);
-        const qs = new URLSearchParams({
-          device_id: DEVICE_ID,
-          model: RESOLVED_MODEL,
-          t: String(Date.now()),
-        });
-        const res = await fetch(`${WORKER_URL}/api/yplay/library?${qs.toString()}`, {
-          cache: "no-store",
-          signal: ctrl.signal,
-        });
+        const tid = setTimeout(() => ctrl.abort(), 7000);
+        const res = await fetch(
+          `${WORKER_URL}/api/yplay/library?device_id=${encodeURIComponent(DEVICE_ID)}&t=${Date.now()}`,
+          {
+            cache: "no-store",
+            signal: ctrl.signal,
+          }
+        );
         clearTimeout(tid);
         const data = await res.json();
         if (data && typeof data.stopped === "boolean") {
@@ -3786,8 +3804,9 @@
       }
     });
 
-    /* Init Fullscreen TV & Mobile Experience */
+    /* Init Lightweight Fullscreen TV & Mobile Experience */
     syncIcons();
+    applyAspectMode(0, false);
     renderLiveListPane();
     renderYPlayListPane();
     resolveHighEntropyModel();
@@ -3802,7 +3821,13 @@
       }
     })();
 
-    /* Lightweight 15s heartbeat only while actively visible or playing */
+    /* Instant /shutdown + /resume state sync (4s lightweight health check while visible) */
+    setInterval(() => {
+      if (document.visibilityState === "visible") {
+        resolveDirectTunnel();
+      }
+    }, 4000);
+
     setInterval(() => {
       if (document.visibilityState === "visible" || !video.paused) {
         sendDevicePing();
