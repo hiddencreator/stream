@@ -50,14 +50,13 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
-MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache
+MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache to avoid repeat Telegram hits
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
-IMAGE_CODECS = {"mjpeg", "png", "webp", "bmp", "gif", "tiff"}
 
 LANG_NAMES = {
     "tam": "Tamil", "ta": "Tamil", "tamil": "Tamil",
@@ -114,7 +113,6 @@ prewarm_sem = asyncio.Semaphore(1)
 msg_cache: dict[str, Message] = {}
 MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
 prewarm_tasks: dict[str, asyncio.Task] = {}
-sub_extract_tasks: dict[tuple[str, int], asyncio.Task] = {}
 state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
 bulk_upload_buffers: dict[int, dict] = {}
@@ -148,64 +146,6 @@ def is_valid_device_record(did: str, rec) -> bool:
     return float(rec.get("last_seen") or 0) > 0
 
 
-def parse_title_quality(title: str) -> str:
-    low = (title or "").lower()
-    if re.search(r"(?:^|[^0-9])(2160p|4k|uhd)(?:[^a-z0-9]|$)", low):
-        return "4K"
-    if re.search(r"(?:^|[^0-9])(1440p|2k|qhd)(?:[^a-z0-9]|$)", low):
-        return "2K"
-    if re.search(r"(?:^|[^0-9])(1080p|fhd)(?:[^a-z0-9]|$)", low):
-        return "1080p"
-    if re.search(r"(?:^|[^0-9])(720p|hd)(?:[^a-z0-9]|$)", low):
-        return "720p"
-    if re.search(r"(?:^|[^0-9])(480p|sd)(?:[^a-z0-9]|$)", low):
-        return "480p"
-    if re.search(r"(?:^|[^0-9])360p(?:[^a-z0-9]|$)", low):
-        return "360p"
-    return ""
-
-
-def quality_rank(label: str) -> int:
-    return {"4K": 2160, "2K": 1440, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360}.get(label, 0)
-
-
-def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
-    """
-    Accurately resolves video quality across standard 16:9, widescreen CinemaScope
-    (e.g., 1280x536 = 720p, 1920x800 = 1080p), and HEVC MKV files where stream headers
-    may omit dimensions or carry a lower-res preview track.
-    """
-    w = int(width or 0)
-    h = int(height or 0)
-    dim_q = ""
-    if w >= 3200 or h >= 1800:
-        dim_q = "4K"
-    elif w >= 2200 or h >= 1200:
-        dim_q = "2K"
-    elif w >= 1600 or h >= 900:
-        dim_q = "1080p"
-    elif w >= 1100 or h >= 600:
-        dim_q = "720p"
-    elif w >= 720 or h >= 400:
-        dim_q = "480p"
-    elif w >= 480 or h >= 300:
-        dim_q = "360p"
-
-    title_q = parse_title_quality(title)
-
-    if dim_q and title_q:
-        # If title explicitly specifies a higher resolution (e.g., 720p/1080p) while
-        # a low-res stream/thumbnail reported 360p/480p, honor the higher true resolution.
-        if quality_rank(title_q) > quality_rank(dim_q) and quality_rank(dim_q) <= 480:
-            return title_q
-        return dim_q
-    if dim_q:
-        return dim_q
-    if title_q:
-        return title_q
-    return "720p"
-
-
 def init_stores():
     existing = read_json(CHANNELS_FILE, None)
     if not existing or not isinstance(existing, list) or any(not isinstance(c, dict) or "num" not in c for c in existing):
@@ -224,17 +164,7 @@ def init_stores():
         write_json(LIBRARY_FILE, [])
     else:
         clean_lib = [x for x in lib if isinstance(x, dict)]
-        repaired = False
-        for row in clean_lib:
-            fixed_q = detect_quality(row.get("title", ""), int(row.get("width") or 0), int(row.get("height") or 0))
-            if row.get("quality") != fixed_q:
-                row["quality"] = fixed_q
-                repaired = True
-            # Force re-probe if width/height were missing or suspiciously small
-            if int(row.get("width") or 0) <= 640 and parse_title_quality(row.get("title", "")) in ("720p", "1080p", "2K", "4K"):
-                row["probed"] = False
-                repaired = True
-        if len(clean_lib) != len(lib) or repaired:
+        if len(clean_lib) != len(lib):
             write_json(LIBRARY_FILE, clean_lib)
 
     prog = read_json(PROGRESS_FILE, {})
@@ -306,14 +236,6 @@ def authorize_user(user: Optional[User], allow_claim: bool = True) -> bool:
         write_json(OWNER_FILE, {"owner_id": uid, "claimed_at": int(time.time())})
         return True
     return False
-
-
-async def send_typing_pulse(chat_id: int):
-    try:
-        await tg_client.send_chat_action(chat_id, enums.ChatAction.TYPING)
-        await asyncio.sleep(0.22)
-    except Exception:
-        pass
 
 
 async def safe_edit_message(msg: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None):
@@ -987,13 +909,49 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — HEVC QUALITY DETECTION, SUBTITLE EXTRACTION & HOT RAM CACHE
+# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & FAST STREAMING
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
     if not isinstance(items, list):
         return []
     return [x for x in items if isinstance(x, dict)]
+
+
+def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
+    """
+    Maps widescreen CinemaScope & standard dimensions into clean quality labels
+    (4K, 2K, 1080p, 720p, 480p, 360p) — never outputs arbitrary odd numbers like 268p.
+    """
+    w = int(width or 0)
+    h = int(height or 0)
+    if w >= 3200 or h >= 1800:
+        return "4K"
+    if w >= 2200 or h >= 1200:
+        return "2K"
+    if w >= 1600 or h >= 900:
+        return "1080p"
+    if w >= 1100 or h >= 600:
+        return "720p"
+    if w >= 720 or h >= 400:
+        return "480p"
+    if w >= 480 or h >= 300:
+        return "360p"
+
+    low = (title or "").lower()
+    if re.search(r"\b(2160p|4k|uhd)\b", low):
+        return "4K"
+    if re.search(r"\b(1440p|2k|qhd)\b", low):
+        return "2K"
+    if re.search(r"\b(1080p|fhd)\b", low):
+        return "1080p"
+    if re.search(r"\b(720p|hd)\b", low):
+        return "720p"
+    if re.search(r"\b(480p|sd)\b", low):
+        return "480p"
+    if re.search(r"\b360p\b", low):
+        return "360p"
+    return "720p"
 
 
 def fmt_bytes(size: int) -> str:
@@ -1050,7 +1008,6 @@ def get_media_info(msg: Message) -> Optional[dict]:
     height = int(getattr(media, "height", 0) or 0)
     low = title.lower()
     likely_compat = bool(re.search(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", low))
-    likely_hevc = bool(re.search(r"\b(hevc|x265|h265|h\.265)\b", low))
     return {
         "id": f"{msg.chat.id}_{msg.id}",
         "chat_id": msg.chat.id,
@@ -1062,7 +1019,6 @@ def get_media_info(msg: Message) -> Optional[dict]:
         "width": width,
         "height": height,
         "quality": detect_quality(title, width, height),
-        "video_codec": "hevc" if likely_hevc else "",
         "audio_codec": "",
         "compat_audio": likely_compat,
         "audio_tracks": [],
@@ -1124,21 +1080,11 @@ def block_path(item_id: str, b_idx: int) -> Path:
     return safe_item_dir(item_id) / f"{b_idx}.blk"
 
 
-def subtitle_cache_path(item_id: str, sub_idx: int) -> Path:
-    return safe_item_dir(item_id) / f"sub_{max(0, int(sub_idx))}.vtt"
-
-
 def write_block_sync(path: Path, data: bytes):
     if path.exists():
         return
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_bytes(data)
-    os.replace(tmp, path)
-
-
-def write_text_atomic_sync(path: Path, text: str):
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -1235,13 +1181,13 @@ def run_ffprobe_http(item_id: str) -> Optional[dict]:
     try:
         cmd = [
             "ffprobe", "-v", "error",
-            "-analyzeduration", "10000000",
-            "-probesize", "10000000",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,coded_width,coded_height:stream_tags=language,title:stream_disposition=attached_pic",
+            "-analyzeduration", "6000000",
+            "-probesize", "6000000",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic",
             "-of", "json",
             f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         ]
-        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=14)
+        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=12)
         return json.loads(res)
     except Exception:
         return None
@@ -1254,19 +1200,16 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     if not streams or not isinstance(streams, list):
         return None
 
-    # Pick the largest genuine video stream (ignoring attached cover art & preview tracks)
-    real_video_streams = [
-        s for s in streams
-        if isinstance(s, dict)
-        and s.get("codec_type") == "video"
-        and str(s.get("codec_name") or "").lower() not in IMAGE_CODECS
-        and not (isinstance(s.get("disposition"), dict) and int(s["disposition"].get("attached_pic") or 0) == 1)
-    ]
-    v_stream = max(
-        real_video_streams,
-        key=lambda s: max(int(s.get("width") or 0), int(s.get("coded_width") or 0))
-        * max(int(s.get("height") or 0), int(s.get("coded_height") or 0)),
-        default={},
+    # Ignore attached cover art thumbnails (mjpeg/png) when picking primary video stream
+    v_stream = next(
+        (
+            s for s in streams
+            if isinstance(s, dict)
+            and s.get("codec_type") == "video"
+            and str(s.get("codec_name") or "").lower() not in ("mjpeg", "png", "webp", "bmp")
+            and not (isinstance(s.get("disposition"), dict) and s["disposition"].get("attached_pic"))
+        ),
+        {},
     )
     fmt_info = data.get("format") if isinstance(data.get("format"), dict) else {}
 
@@ -1310,9 +1253,8 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
 
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
     compat = bool(first_codec and first_codec not in NATIVE_AUDIO_CODECS)
-    w = max(int(v_stream.get("width") or 0), int(v_stream.get("coded_width") or 0))
-    h = max(int(v_stream.get("height") or 0), int(v_stream.get("coded_height") or 0))
-    v_codec = str(v_stream.get("codec_name") or "").lower()
+    w = int(v_stream.get("width") or 0)
+    h = int(v_stream.get("height") or 0)
     dur = 0
     try:
         dur = int(float(fmt_info.get("duration") or 0))
@@ -1323,7 +1265,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
         dur = 0
 
     return {
-        "video_codec": v_codec,
         "audio_codec": first_codec,
         "compat_audio": compat,
         "audio_tracks": audio_tracks,
@@ -1356,14 +1297,12 @@ def update_library_probe(item_id: str, info: dict):
             row["audio_tracks"] = info.get("audio_tracks", [])
             row["default_audio_idx"] = int(info.get("default_audio_idx", 0))
             row["subtitles"] = info.get("subtitles", [])
-            if info.get("video_codec"):
-                row["video_codec"] = info["video_codec"]
             if info.get("audio_codec"):
                 row["audio_codec"] = info["audio_codec"]
                 row["compat_audio"] = bool(info["compat_audio"])
-            if info.get("width") and int(info["width"]) > 0:
+            if info.get("width") and int(info["width"]) > int(row.get("width") or 0):
                 row["width"] = int(info["width"])
-            if info.get("height") and int(info["height"]) > 0:
+            if info.get("height") and int(info["height"]) > int(row.get("height") or 0):
                 row["height"] = int(info["height"])
             if info.get("duration") and int(info["duration"]) > int(row.get("duration") or 0):
                 row["duration"] = int(info["duration"])
@@ -1476,7 +1415,7 @@ def trigger_prewarm(item: dict):
     item_id = item["id"]
     if item_id in prewarm_tasks:
         return
-    if block_path(item_id, 0).exists() and item.get("probed") and int(item.get("width") or 0) > 0 and int(item.get("duration") or 0) >= 30:
+    if block_path(item_id, 0).exists() and item.get("probed") and int(item.get("duration") or 0) >= 30:
         return
     prewarm_tasks[item_id] = asyncio.create_task(prewarm_head_tail(item))
 
@@ -1579,7 +1518,6 @@ async def cmd_start(_, msg: Message):
     try:
         if not authorize_user(msg.from_user, allow_claim=True):
             return
-        await send_typing_pulse(msg.chat.id)
         bot_dialog_state.pop(int(msg.from_user.id), None)
         state_txt = "SYSTEM SHUTDOWN (send /resume)" if SYSTEM_STOPPED else "ACTIVE"
         await msg.reply_text(
@@ -1600,7 +1538,6 @@ async def cmd_ystream(_, msg: Message):
     try:
         if not authorize_user(msg.from_user, allow_claim=True):
             return
-        await send_typing_pulse(msg.chat.id)
         bot_dialog_state.pop(int(msg.from_user.id), None)
         txt, kb = build_ystream_dashboard()
         await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1613,7 +1550,6 @@ async def cmd_yplay(_, msg: Message):
     try:
         if not authorize_user(msg.from_user, allow_claim=True):
             return
-        await send_typing_pulse(msg.chat.id)
         bot_dialog_state.pop(int(msg.from_user.id), None)
         txt, kb = build_yplay_dashboard()
         await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1626,7 +1562,6 @@ async def cmd_device(_, msg: Message):
     try:
         if not authorize_user(msg.from_user, allow_claim=True):
             return
-        await send_typing_pulse(msg.chat.id)
         bot_dialog_state.pop(int(msg.from_user.id), None)
         txt, kb = build_device_dashboard_text()
         await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1639,7 +1574,6 @@ async def cmd_status(_, msg: Message):
     try:
         if not authorize_user(msg.from_user, allow_claim=True):
             return
-        await send_typing_pulse(msg.chat.id)
         bot_dialog_state.pop(int(msg.from_user.id), None)
         txt = await build_status_html()
         await msg.reply_text(
@@ -1659,7 +1593,6 @@ async def cmd_shutdown(_, msg: Message):
         bot_dialog_state.pop(int(msg.from_user.id), None)
         set_system_stopped(True)
         asyncio.create_task(kill_active_play_proc())
-        await send_typing_pulse(msg.chat.id)
         await msg.reply_text(
             "<b>System Shutdown Activated.</b>\nAll TV & Browser screens are now blacked out with the System Shutdown alert.\nSend /resume to continue playback immediately.",
             parse_mode=enums.ParseMode.HTML,
@@ -1675,7 +1608,6 @@ async def cmd_resume(_, msg: Message):
             return
         bot_dialog_state.pop(int(msg.from_user.id), None)
         set_system_stopped(False)
-        await send_typing_pulse(msg.chat.id)
         await msg.reply_text(
             "<b>System Resumed.</b>\nPlayback restored immediately on TV & Browser.",
             parse_mode=enums.ParseMode.HTML,
@@ -1694,7 +1626,6 @@ async def flush_bulk_yplay_upload(uid: int):
     if not added_records or not chat_id:
         return
 
-    await send_typing_pulse(chat_id)
     if len(added_records) == 1:
         pos, item = added_records[0]
         table = format_yplay_table_rows([item], start_num=pos)
@@ -1734,7 +1665,6 @@ async def on_interactive_input(_, msg: Message):
 
         if has_any_media:
             if mode != "yp_add":
-                await send_typing_pulse(msg.chat.id)
                 await msg.reply_text(
                     "⚠️ <b>Upload Blocked</b>\nFiles shared directly are not added to YPlay.\nPlease open /YPlay and tap <b>➕ Add</b> first.",
                     parse_mode=enums.ParseMode.HTML,
@@ -1742,7 +1672,6 @@ async def on_interactive_input(_, msg: Message):
                 return
 
             if not is_video_msg(msg):
-                await send_typing_pulse(msg.chat.id)
                 await msg.reply_text(
                     "❌ <b>Unsupported File Format</b>\nOnly video files (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>) are accepted. PDFs, images and other formats are rejected.",
                     parse_mode=enums.ParseMode.HTML,
@@ -1769,7 +1698,6 @@ async def on_interactive_input(_, msg: Message):
             return
 
         text = msg.text.strip()
-        await send_typing_pulse(msg.chat.id)
 
         # --- /YStream -> Add Channel ---
         if mode == "ys_add":
@@ -2192,10 +2120,8 @@ async def startup():
         print(f"[Bot commands error] {exc}")
 
     items = get_library_items()
-    for row in items:
-        if not row.get("probed"):
-            trigger_prewarm(row)
-            break
+    if items:
+        trigger_prewarm(items[0])
     asyncio.create_task(zero_idle_channel_recovery_loop())
 
 
@@ -2204,8 +2130,6 @@ async def shutdown():
     flush_devices_to_disk(force=True)
     await kill_active_play_proc()
     for t in list(prewarm_tasks.values()):
-        t.cancel()
-    for t in list(sub_extract_tasks.values()):
         t.cancel()
     try:
         await tg_client.stop()
@@ -2330,7 +2254,7 @@ async def api_channel_report_error(num: int):
     return {"ok": True, "num": num, "status": "offline"}
 
 
-# --- YPlay Library (With Isolated Per-Device Progress & HEVC Resolution Accuracy) ---
+# --- YPlay Library (With Isolated Per-Device Progress) ---
 @app.get("/api/yplay/library")
 async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
@@ -2644,61 +2568,12 @@ async def yplay_play_stream(
     )
 
 
-# --- Reliable Cached Full-Track + Windowed Subtitle Endpoint ---
-async def extract_full_subtitle_bg(item_id: str, sub_idx: int):
-    key = (item_id, sub_idx)
-    cache_file = subtitle_cache_path(item_id, sub_idx)
-    if cache_file.exists() and cache_file.stat().st_size > 24:
-        sub_extract_tasks.pop(key, None)
-        return
-    proc = None
-    try:
-        cmd = [
-            "ffmpeg", "-nostdin", "-loglevel", "error",
-            "-probesize", "4M",
-            "-analyzeduration", "4000000",
-            "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
-            "-vn", "-an",
-            "-map", f"0:s:{max(0, sub_idx)}",
-            "-c:s", "webvtt",
-            "-f", "webvtt",
-            "pipe:1",
-        ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=65)
-        vtt = out.decode("utf-8", errors="ignore") if out else ""
-        if "-->" in vtt:
-            await asyncio.to_thread(write_text_atomic_sync, cache_file, vtt)
-    except Exception:
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-    finally:
-        sub_extract_tasks.pop(key, None)
-
-
-def trigger_full_subtitle_cache(item_id: str, sub_idx: int):
-    key = (item_id, sub_idx)
-    if key in sub_extract_tasks:
-        return
-    cache_file = subtitle_cache_path(item_id, sub_idx)
-    if cache_file.exists() and cache_file.stat().st_size > 24:
-        return
-    sub_extract_tasks[key] = asyncio.create_task(extract_full_subtitle_bg(item_id, sub_idx))
-
-
 @app.get("/api/yplay/sub/{item_ref}/{sub_idx}.vtt")
 async def yplay_sub_vtt(
     item_ref: str,
     sub_idx: int,
     t: float = 0.0,
-    dur: float = 360.0,
+    dur: float = 180.0,
 ):
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
@@ -2708,56 +2583,27 @@ async def yplay_sub_vtt(
         raise HTTPException(status_code=404, detail="Movie not found")
 
     item_id = item["id"]
-    s_idx = max(0, int(sub_idx))
-    cache_file = subtitle_cache_path(item_id, s_idx)
-
-    # 1. Serve complete cached WebVTT immediately if already extracted
-    if cache_file.exists() and cache_file.stat().st_size > 24:
-        vtt_cached = await asyncio.to_thread(cache_file.read_text, "utf-8", "ignore")
-        return Response(
-            content=vtt_cached,
-            media_type="text/vtt",
-            headers={"Cache-Control": "no-store", "X-Sub-Full": "1"},
-        )
-
-    # 2. Kick off full-track background extraction so future seeks are instant
-    trigger_full_subtitle_cache(item_id, s_idx)
-
-    # 3. Extract an immediate window around current timestamp `t`
     start_sec = max(0.0, float(t or 0.0))
-    win_sec = min(480.0, max(60.0, float(dur or 360.0)))
+    win_sec = min(240.0, max(30.0, float(dur or 180.0)))
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-probesize", "4M",
-        "-analyzeduration", "4000000",
         "-ss", f"{start_sec:.2f}",
         "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         "-t", f"{win_sec:.2f}",
         "-vn", "-an",
-        "-map", f"0:s:{s_idx}",
-        "-c:s", "webvtt",
+        "-map", f"0:s:{max(0, sub_idx)}",
         "-f", "webvtt",
         "pipe:1",
     ]
-    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=22)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
         vtt = out.decode("utf-8", errors="ignore") if out else "WEBVTT\n\n"
     except Exception:
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
         vtt = "WEBVTT\n\n"
 
-    return Response(
-        content=vtt,
-        media_type="text/vtt",
-        headers={"Cache-Control": "no-store", "X-Sub-Full": "0"},
-    )
+    return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
