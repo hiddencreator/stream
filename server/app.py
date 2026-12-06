@@ -112,6 +112,7 @@ play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 msg_cache: dict[str, Message] = {}
 MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+SUB_VTT_CACHE: OrderedDict[tuple[str, int, int], str] = OrderedDict()
 prewarm_tasks: dict[str, asyncio.Task] = {}
 state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
@@ -917,7 +918,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & FAST STREAMING
+# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & WORKING SUBTITLES
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -927,6 +928,24 @@ def get_library_items() -> list[dict]:
 
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
+    """
+    Prioritizes explicit resolution tags in the filename (4K, 2K, 1080p, 720p, 480p)
+    so cropped/anamorphic HEVC encodes (e.g. 960x400 or 720x304) never falsely show 360p.
+    """
+    low = (title or "").lower()
+    if re.search(r"(?:^|[^0-9a-z])(2160p|4k|uhd)(?:[^0-9a-z]|$)", low):
+        return "4K"
+    if re.search(r"(?:^|[^0-9a-z])(1440p|2k|qhd)(?:[^0-9a-z]|$)", low):
+        return "2K"
+    if re.search(r"(?:^|[^0-9a-z])(1080p|fhd)(?:[^0-9a-z]|$)", low):
+        return "1080p"
+    if re.search(r"(?:^|[^0-9a-z])(720p|hd)(?:[^0-9a-z]|$)", low):
+        return "720p"
+    if re.search(r"(?:^|[^0-9a-z])(480p|sd)(?:[^0-9a-z]|$)", low):
+        return "480p"
+    if re.search(r"(?:^|[^0-9a-z])360p(?:[^0-9a-z]|$)", low):
+        return "360p"
+
     w = int(width or 0)
     h = int(height or 0)
     if w >= 3200 or h >= 1800:
@@ -935,25 +954,11 @@ def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
         return "2K"
     if w >= 1600 or h >= 900:
         return "1080p"
-    if w >= 1100 or h >= 600:
+    if w >= 1000 or h >= 540:
         return "720p"
-    if w >= 720 or h >= 400:
+    if w >= 680 or h >= 360:
         return "480p"
-    if w >= 480 or h >= 300:
-        return "360p"
-
-    low = (title or "").lower()
-    if re.search(r"\b(2160p|4k|uhd)\b", low):
-        return "4K"
-    if re.search(r"\b(1440p|2k|qhd)\b", low):
-        return "2K"
-    if re.search(r"\b(1080p|fhd)\b", low):
-        return "1080p"
-    if re.search(r"\b(720p|hd)\b", low):
-        return "720p"
-    if re.search(r"\b(480p|sd)\b", low):
-        return "480p"
-    if re.search(r"\b360p\b", low):
+    if w >= 480 or h >= 280:
         return "360p"
     return "720p"
 
@@ -1125,6 +1130,8 @@ async def get_cached_block(item_id: str, b_idx: int) -> Optional[bytes]:
 def purge_item_mem_cache(item_id: str):
     for k in [k for k in MEM_BLOCK_CACHE if k[0] == item_id]:
         MEM_BLOCK_CACHE.pop(k, None)
+    for k in [k for k in SUB_VTT_CACHE if k[0] == item_id]:
+        SUB_VTT_CACHE.pop(k, None)
 
 
 def delete_item_cache_sync(item_id: str):
@@ -2576,7 +2583,7 @@ async def yplay_sub_vtt(
     item_ref: str,
     sub_idx: int,
     t: float = 0.0,
-    dur: float = 180.0,
+    dur: float = 90.0,
 ):
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
@@ -2586,27 +2593,43 @@ async def yplay_sub_vtt(
         raise HTTPException(status_code=404, detail="Movie not found")
 
     item_id = item["id"]
-    start_sec = max(0.0, float(t or 0.0))
-    win_sec = min(240.0, max(30.0, float(dur or 180.0)))
+    start_sec = max(0, int(t or 0))
+    win_sec = min(180, max(30, int(dur or 90)))
+    cache_key = (item_id, max(0, int(sub_idx)), start_sec)
+
+    cached_vtt = SUB_VTT_CACHE.get(cache_key)
+    if cached_vtt is not None:
+        SUB_VTT_CACHE.move_to_end(cache_key)
+        return Response(content=cached_vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
+
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-probesize", "5M",
+        "-analyzeduration", "5000000",
         "-ss", f"{start_sec:.2f}",
         "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         "-t", f"{win_sec:.2f}",
         "-vn", "-an",
         "-map", f"0:s:{max(0, sub_idx)}",
+        "-c:s", "webvtt",
         "-f", "webvtt",
         "pipe:1",
     ]
+    vtt = "WEBVTT\n\n"
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
-        vtt = out.decode("utf-8", errors="ignore") if out else "WEBVTT\n\n"
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
+        decoded = out.decode("utf-8", errors="ignore") if out else ""
+        if "-->" in decoded:
+            vtt = decoded
+            SUB_VTT_CACHE[cache_key] = vtt
+            while len(SUB_VTT_CACHE) > 60:
+                SUB_VTT_CACHE.popitem(last=False)
     except Exception:
-        vtt = "WEBVTT\n\n"
+        pass
 
     return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
