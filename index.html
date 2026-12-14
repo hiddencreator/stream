@@ -53,7 +53,7 @@
       user-select: none;
     }
 
-    /* 100% Fullscreen Video Stage + Flicker-Free VLC Screen Modes */
+    /* Fullscreen Video Stage + Flicker-Free VLC Screen Modes */
     .stage {
       position: fixed;
       inset: 0;
@@ -393,15 +393,16 @@
       margin-top: 2px;
     }
 
-    /* Top-Right Circular Status Indicator (Storing / Direct play) */
+    /* Top-Right Circular Status Indicator (Storing XX% / Direct play) */
     .ingest-badge {
       position: relative;
-      width: 68px;
-      height: 68px;
+      width: 72px;
+      height: 72px;
       border-radius: 50%;
-      background: rgba(12, 16, 24, 0.86);
-      border: 1.5px solid rgba(255, 255, 255, 0.2);
+      background: rgba(12, 16, 24, 0.88);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
       text-align: center;
@@ -415,7 +416,7 @@
       position: absolute;
       inset: 3px;
       border-radius: 50%;
-      border: 2.5px solid rgba(255, 255, 255, 0.14);
+      border: 2.5px solid rgba(255, 255, 255, 0.15);
       border-top-color: #ffffff;
       animation: spinRing 0.9s linear infinite;
     }
@@ -425,17 +426,28 @@
       position: absolute;
       inset: 3px;
       border-radius: 50%;
-      border: 2px solid rgba(148, 163, 184, 0.42);
+      border: 2px solid rgba(148, 163, 184, 0.45);
     }
 
     .ingest-text {
       position: relative;
       z-index: 1;
-      font-size: 0.66rem;
+      font-size: 0.65rem;
       font-weight: 800;
       line-height: 1.15;
       color: #f8fafc;
       letter-spacing: 0.2px;
+    }
+
+    .ingest-pct {
+      position: relative;
+      z-index: 1;
+      font-size: 0.68rem;
+      font-weight: 900;
+      line-height: 1.1;
+      color: #ffffff;
+      margin-top: 1px;
+      font-variant-numeric: tabular-nums;
     }
 
     /* Big DTH Dish Channel Banner (Live TV) */
@@ -489,7 +501,7 @@
       background: var(--accent);
     }
 
-    /* Sharp, Clean Center Play/Pause Button (No background shadow) */
+    /* Sharp Clean Center Play/Pause Button (No background shadow) */
     .center-play-btn {
       position: absolute;
       top: 50%;
@@ -653,7 +665,7 @@
       transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
     }
 
-    /* Subtle, Professional Press Animation (Zero Bubble Bounce) */
+    /* Subtle Press Animation (No Bubble Bounce) */
     .icon-btn:active,
     .ctrl-btn:active,
     .err-btn:active,
@@ -919,7 +931,7 @@
       color: #fca5a5;
     }
 
-    /* Clean Original White Focus Styles */
+    /* Clean White Focus Styles */
     .icon-btn:focus,
     .icon-btn:focus-visible,
     .icon-btn:hover,
@@ -969,11 +981,14 @@
       font-size: 0.72rem;
     }
     body.mobile-client .ingest-badge {
-      width: 58px;
-      height: 58px;
+      width: 60px;
+      height: 60px;
     }
     body.mobile-client .ingest-text {
-      font-size: 0.6rem;
+      font-size: 0.58rem;
+    }
+    body.mobile-client .ingest-pct {
+      font-size: 0.62rem;
     }
     body.mobile-client .controls-row {
       gap: 6px;
@@ -1046,9 +1061,10 @@
           </div>
         </div>
 
-        <!-- Top-Right Circular Status Indicator (Storing / Direct play — YPlay Only) -->
+        <!-- Top-Right Circular Status Indicator (Storing XX% / Direct play — YPlay Only) -->
         <div id="hudIngestBadge" class="ingest-badge hidden">
           <span id="hudIngestText" class="ingest-text">Storing</span>
+          <span id="hudIngestPct" class="ingest-pct hidden">0%</span>
         </div>
 
         <!-- Big DTH Dish Channel Banner (Live TV Only) -->
@@ -1080,7 +1096,7 @@
 
         <div class="controls-row">
           <div class="ctrl-grp" id="leftCtrlGrp">
-            <!-- VLC-Style Single Screen Fit/Stretch/Fill/Zoom Cycle Button (First Bottom-Left Position) -->
+            <!-- VLC-Style Single Screen Fit/Stretch/Fill/Zoom Cycle Button (Bottom-Left Position) -->
             <button id="aspectBtn" class="ctrl-btn" aria-label="Screen Mode" onclick="cycleAspectMode();">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h10M7 15h10"/></svg>
               <span id="aspectLbl">Fit</span>
@@ -1178,7 +1194,7 @@
       eng: "English", en: "English", english: "English"
     };
 
-    /* Strictly detect handheld phone browser ONLY — NEVER true on Android TV APK, MiTV, or Smart TVs */
+    /* Strictly detect handheld phone browser ONLY — never true on Android TV APK, MiTV, or Smart TVs */
     function isMobilePhoneBrowser() {
       if (window.YStreamNative) return false;
       const ua = navigator.userAgent || "";
@@ -1286,6 +1302,7 @@
     const dishName = document.getElementById("dishName");
     const hudIngestBadge = document.getElementById("hudIngestBadge");
     const hudIngestText = document.getElementById("hudIngestText");
+    const hudIngestPct = document.getElementById("hudIngestPct");
     const subOverlay = document.getElementById("subOverlay");
     const subText = document.getElementById("subText");
     const seekLeftFlash = document.getElementById("seekLeftFlash");
@@ -1339,7 +1356,7 @@
       hudToastTimer = setTimeout(() => hudToast.classList.remove("show"), durationMs);
     }
 
-    /* Top-Right Ingest Status Indicator (Storing / Direct play) */
+    /* Top-Right Circular Status Indicator (Storing XX% / Direct play) */
     function updateIngestIndicator(item) {
       if (isLive || !item) {
         hudIngestBadge.classList.add("hidden");
@@ -1347,12 +1364,16 @@
         return;
       }
       const st = String(item.ingest_state || "").trim().toLowerCase();
+      const pct = Math.max(0, Math.min(100, Number(item.ingest_progress || 0)));
       if (st === "storing") {
         hudIngestText.textContent = "Storing";
+        hudIngestPct.textContent = `${pct}%`;
+        hudIngestPct.classList.remove("hidden");
         hudIngestBadge.classList.remove("hidden", "is-direct");
         hudIngestBadge.classList.add("is-storing");
       } else if (st === "direct") {
         hudIngestText.textContent = "Direct play";
+        hudIngestPct.classList.add("hidden");
         hudIngestBadge.classList.remove("hidden", "is-storing");
         hudIngestBadge.classList.add("is-direct");
       } else {
@@ -2172,7 +2193,8 @@
         const qStr = normalizeVodQualityLabel(m);
         const gbStr = fmtGB(m.file_size);
         const durStr = fmtDurShort(m.duration);
-        const stTag = m.ingest_state === "storing" ? "STORING" : (m.ingest_state === "direct" ? "DIRECT" : "");
+        const pct = Math.max(0, Math.min(100, Number(m.ingest_progress || 0)));
+        const stTag = m.ingest_state === "storing" ? `STORING ${pct}%` : (m.ingest_state === "direct" ? "DIRECT" : "");
         return `
           <div class="d-item ${isCur ? "active" : ""}" data-yp="${i}" tabindex="0" onclick="pickMovie(${i});">
             <div class="d-item-left">
@@ -2291,7 +2313,6 @@
         updateLiveAudioUi();
         updateLiveQualUi();
       } else {
-        qualWrap.classList.remove("hidden");
         renderVodQualMenu();
       }
     }
@@ -2377,9 +2398,15 @@
       resetHudTimer();
     }
 
-    /* YPlay Quality Menu: Shows exact file quality (720p / 1080p / 2K / 4K) + strictly lower options */
+    /* YPlay Quality Menu: Hidden while actively storing to Telegram; unlocked automatically once stored or in direct play */
     function renderVodQualMenu() {
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      if (!item || String(item.ingest_state || "").toLowerCase() === "storing") {
+        qualWrap.classList.add("hidden");
+        qualMenu.innerHTML = "";
+        return;
+      }
+
       const nativeLabel = normalizeVodQualityLabel(item);
       const nativeRank = qualityRank(nativeLabel);
 
@@ -2395,6 +2422,13 @@
         }
       }
 
+      if (list.length < 2) {
+        qualWrap.classList.add("hidden");
+        qualMenu.innerHTML = "";
+        return;
+      }
+
+      qualWrap.classList.remove("hidden");
       qualMenu.innerHTML = list.map((x) =>
         `<button class="pop-opt ${vodQuality === x.q ? "active" : ""}" data-q="${x.q}" onclick="setVodQuality('${x.q}');">${x.label}</button>`
       ).join("");
@@ -3136,12 +3170,14 @@
       }
     }
 
+    /* Per-Device Stream URL (Allows simultaneous TV + Phone playback without collision) */
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
       const encId = encodeURIComponent(itemId);
+      const devQs = `device_id=${encodeURIComponent(DEVICE_ID)}`;
       if (needsTranscode) {
-        return `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}`;
+        return `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}&${devQs}`;
       }
-      return `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}`;
+      return `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}?${devQs}`;
     }
 
     function restartYPlayAt(targetSec, isExplicit = false) {
@@ -3874,6 +3910,7 @@
           x.title,
           x.source_type,
           x.ingest_state,
+          x.ingest_progress,
           x.quality,
           x.width,
           x.height,
@@ -3999,7 +4036,7 @@
       }
     })();
 
-    /* Lightweight Heartbeat & Fallback State Sync (Zero Worker Overload) */
+    /* Lightweight Heartbeat & Adaptive Ingest Polling (Zero Worker Overload) */
     setInterval(() => {
       if (document.visibilityState === "visible" || !video.paused) {
         sendDevicePing();
@@ -4011,12 +4048,17 @@
     }, 15000);
 
     setInterval(() => {
-      if (!isSystemStopped && drawerOpen && drawerTab === "yplay") fetchYPlay(true);
-    }, 5000);
+      if (!isSystemStopped && document.visibilityState === "visible") {
+        const hasActiveIngest = yplayItems.some((x) => x.ingest_state === "storing");
+        if (hasActiveIngest || (drawerOpen && drawerTab === "yplay")) {
+          fetchYPlay(true);
+        }
+      }
+    }, 4500);
 
     setInterval(() => {
       if (!isSystemStopped && document.visibilityState === "visible") fetchYPlay(true);
-    }, 15000);
+    }, 16000);
   </script>
 </body>
 </html>
