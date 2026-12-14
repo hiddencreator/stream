@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,6 +41,8 @@ if not BOT_TOKEN:
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 CACHE_DIR = Path("/tmp/yplay_chunks")
+INGEST_DIR = Path("/tmp/yplay_ingest")
+SUB_CACHE_DIR = Path("/tmp/yplay_subs")
 LIBRARY_FILE = DATA_DIR / "yplay_library.json"
 CHANNELS_FILE = DATA_DIR / "channels.json"
 DEVICES_FILE = DATA_DIR / "devices.json"
@@ -50,13 +54,15 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
-MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache to avoid repeat Telegram hits
+MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache
+MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB safe Telegram bot upload cap
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
 
 LANG_NAMES = {
     "tam": "Tamil", "ta": "Tamil", "tamil": "Tamil",
@@ -87,7 +93,7 @@ DEFAULT_CHANNELS = [
     {"num": 13, "id": "discoverytamil", "short": "DISC", "bg": "#0369a1", "name": "Discovery Tamil", "type": "dash-clearkey", "url": "https://login.bheem.tv/bpk-tv/22652/output/index.mpd", "kid": "c6cb0bcbeac25fb286fed851e41de38c", "key": "955c54f2cac8783fafccae5e5f9cdf8d", "logo": "discoverytamil.webp", "status": "online", "client_failed": False, "failed_at": 0},
 ]
 
-for d in (DATA_DIR, CACHE_DIR):
+for d in (DATA_DIR, CACHE_DIR, INGEST_DIR, SUB_CACHE_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="YStream Server")
@@ -110,9 +116,11 @@ tg_client = Client(
 active_play_proc: Optional[asyncio.subprocess.Process] = None
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
+ingest_sem = asyncio.Semaphore(1)
 msg_cache: dict[str, Message] = {}
 MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
 prewarm_tasks: dict[str, asyncio.Task] = {}
+ingest_jobs: dict[str, dict] = {}
 state_subscribers: set[asyncio.Queue] = set()
 bot_dialog_state: dict[int, dict] = {}
 bulk_upload_buffers: dict[int, dict] = {}
@@ -163,7 +171,22 @@ def init_stores():
     if not isinstance(lib, list):
         write_json(LIBRARY_FILE, [])
     else:
-        clean_lib = [x for x in lib if isinstance(x, dict)]
+        # Clean orphaned local ingest items after server restart
+        clean_lib = []
+        for x in lib:
+            if not isinstance(x, dict):
+                continue
+            stype = x.get("source_type", "telegram")
+            if stype == "telegram":
+                x.setdefault("source_type", "telegram")
+                x["ingest_state"] = ""
+                clean_lib.append(x)
+            elif stype == "http" and x.get("source_url"):
+                x["ingest_state"] = "direct"
+                clean_lib.append(x)
+            elif stype == "torrent" and x.get("local_file") and Path(x["local_file"]).exists():
+                x["ingest_state"] = "direct"
+                clean_lib.append(x)
         if len(clean_lib) != len(lib):
             write_json(LIBRARY_FILE, clean_lib)
 
@@ -909,7 +932,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — ACCURATE QUALITY DETECTION, HOT RAM CACHE & FAST STREAMING
+# /YPlay — MULTI-SOURCE (TELEGRAM, DIRECT LINK, MAGNET, .TORRENT) & SMART 2GB
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -919,10 +942,6 @@ def get_library_items() -> list[dict]:
 
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
-    """
-    Maps widescreen CinemaScope & standard dimensions into clean quality labels
-    (4K, 2K, 1080p, 720p, 480p, 360p) — never outputs arbitrary odd numbers like 268p.
-    """
     w = int(width or 0)
     h = int(height or 0)
     if w >= 3200 or h >= 1800:
@@ -989,9 +1008,17 @@ def is_video_msg(msg: Message) -> bool:
     if msg.document:
         mime = (msg.document.mime_type or "").lower()
         name = (msg.document.file_name or "").lower()
-        if mime.startswith("video/") or name.endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")):
+        if mime.startswith("video/") or name.endswith(VIDEO_EXTS):
             return True
     return False
+
+
+def is_torrent_doc(msg: Message) -> bool:
+    if not msg.document:
+        return False
+    mime = (msg.document.mime_type or "").lower()
+    name = (msg.document.file_name or "").lower()
+    return name.endswith(".torrent") or "bittorrent" in mime
 
 
 def get_media_info(msg: Message) -> Optional[dict]:
@@ -1010,6 +1037,8 @@ def get_media_info(msg: Message) -> Optional[dict]:
     likely_compat = bool(re.search(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", low))
     return {
         "id": f"{msg.chat.id}_{msg.id}",
+        "source_type": "telegram",
+        "ingest_state": "",
         "chat_id": msg.chat.id,
         "message_id": msg.id,
         "title": title,
@@ -1041,8 +1070,9 @@ def format_yplay_table_rows(items: list[dict], start_num: int = 1) -> str:
             q_str = detect_quality(m.get("title", ""), int(m.get("width") or 0), int(m.get("height") or 0))
             tracks = m.get("audio_tracks") or []
             lang_cnt = max(1, len({str(t.get("label") or "").lower() for t in tracks if isinstance(t, dict) and t.get("label")})) if tracks else 1
+            st_tag = " · Storing" if m.get("ingest_state") == "storing" else (" · Direct" if m.get("ingest_state") == "direct" else "")
             lines.append(f"{num_str} {title_str}")
-            lines.append(f"     {q_str} · {lang_cnt}Lang · 🟢")
+            lines.append(f"     {q_str} · {lang_cnt}Lang · 🟢{st_tag}")
     if not items:
         lines.append("No files in YPlay.")
     return "\n".join(lines)
@@ -1051,7 +1081,7 @@ def format_yplay_table_rows(items: list[dict], start_num: int = 1) -> str:
 def build_yplay_dashboard() -> tuple[str, InlineKeyboardMarkup]:
     items = get_library_items()
     for row in items:
-        if not row.get("probed"):
+        if not row.get("probed") and row.get("source_type", "telegram") == "telegram":
             trigger_prewarm(row)
     table = format_yplay_table_rows(items, start_num=1)
     txt = (
@@ -1128,6 +1158,11 @@ def delete_item_cache_sync(item_id: str):
     p = CACHE_DIR / safe
     if p.exists() and p.is_dir():
         shutil.rmtree(p, ignore_errors=True)
+    for sub_f in SUB_CACHE_DIR.glob(f"{safe}_*.vtt"):
+        try:
+            sub_f.unlink()
+        except Exception:
+            pass
 
 
 def remove_item_from_all_device_progress(item_ids: list[str]):
@@ -1177,17 +1212,18 @@ def prune_cache_sync():
             pass
 
 
-def run_ffprobe_http(item_id: str) -> Optional[dict]:
+def run_ffprobe_target_sync(target: str) -> Optional[dict]:
     try:
         cmd = [
             "ffprobe", "-v", "error",
-            "-analyzeduration", "6000000",
-            "-probesize", "6000000",
+            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "-analyzeduration", "8000000",
+            "-probesize", "8000000",
             "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic",
             "-of", "json",
-            f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
+            target,
         ]
-        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=12)
+        res = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=14)
         return json.loads(res)
     except Exception:
         return None
@@ -1200,7 +1236,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     if not streams or not isinstance(streams, list):
         return None
 
-    # Ignore attached cover art thumbnails (mjpeg/png) when picking primary video stream
     v_stream = next(
         (
             s for s in streams
@@ -1235,7 +1270,9 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
             default_audio_idx = tr["index"]
             break
 
+    # Genuine, deduplicated text subtitles only (skip bitmap PGS/DVD subtitles that cannot render in WebVTT)
     subtitles = []
+    seen_sub_labels = set()
     s_idx = 0
     for s in streams:
         if not isinstance(s, dict) or s.get("codec_type") != "subtitle":
@@ -1244,11 +1281,14 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
         if codec in TEXT_SUB_CODECS:
             tags = s.get("tags") if isinstance(s.get("tags"), dict) else {}
             label, _ = resolve_lang_label(tags.get("language", ""), tags.get("title", ""), f"Sub {len(subtitles) + 1}")
-            subtitles.append({
-                "index": s_idx,
-                "label": label,
-                "codec": codec,
-            })
+            norm_lbl = label.strip().lower()
+            if norm_lbl not in seen_sub_labels:
+                seen_sub_labels.add(norm_lbl)
+                subtitles.append({
+                    "index": s_idx,
+                    "label": label,
+                    "codec": codec,
+                })
         s_idx += 1
 
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
@@ -1279,7 +1319,7 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
 
 
 def probe_media_sync(item_id: str, file_size: int = 0) -> Optional[dict]:
-    raw = run_ffprobe_http(item_id)
+    raw = run_ffprobe_target_sync(f"http://127.0.0.1:8000/api/yplay/stream/{item_id}")
     if raw:
         parsed = parse_ffprobe_data(raw, file_size)
         if parsed and (parsed["width"] > 0 or parsed["audio_tracks"]):
@@ -1358,7 +1398,7 @@ async def get_tg_message(item: dict, force_refresh: bool = False) -> Message:
 
 
 async def cache_span(item: dict, start_block: int, count: int):
-    if count <= 0:
+    if count <= 0 or item.get("source_type", "telegram") != "telegram":
         return
     msg = await get_tg_message(item)
     buf = bytearray()
@@ -1379,6 +1419,8 @@ async def cache_span(item: dict, start_block: int, count: int):
 
 async def prewarm_head_tail(item: dict):
     item_id = item["id"]
+    if item.get("source_type", "telegram") != "telegram":
+        return
     try:
         async with prewarm_sem:
             msg = await get_tg_message(item)
@@ -1412,6 +1454,8 @@ async def prewarm_head_tail(item: dict):
 
 
 def trigger_prewarm(item: dict):
+    if item.get("source_type", "telegram") != "telegram":
+        return
     item_id = item["id"]
     if item_id in prewarm_tasks:
         return
@@ -1423,15 +1467,553 @@ def trigger_prewarm(item: dict):
 def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
     items = get_library_items()
     for idx, row in enumerate(items, start=1):
-        if row.get("chat_id") == item["chat_id"] and row.get("message_id") == item["message_id"]:
-            trigger_prewarm(row)
+        if item.get("source_type") == "telegram" and row.get("source_type", "telegram") == "telegram":
+            if row.get("chat_id") == item["chat_id"] and row.get("message_id") == item["message_id"]:
+                trigger_prewarm(row)
+                broadcast_event("library")
+                return False, idx, row
+        elif item.get("source_url") and row.get("source_url") == item.get("source_url"):
             broadcast_event("library")
             return False, idx, row
     items.append(item)
     write_json(LIBRARY_FILE, items)
     broadcast_event("library")
-    trigger_prewarm(item)
+    if item.get("source_type", "telegram") == "telegram":
+        trigger_prewarm(item)
     return True, len(items), item
+
+
+# =============================================================================
+# DIRECT LINK & TORRENT INGEST + SMART <= 2GB TELEGRAM AUTO-SAVE
+# =============================================================================
+def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
+    """Verifies HTTP direct link reachability, size, filename, and ffprobe streams."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Range": "bytes=0-1023",
+    }
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            code = getattr(resp, "status", 200)
+            if code < 200 or code >= 400:
+                return False, f"Server returned HTTP {code}.", {}
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                return False, "Link points to a webpage, not a direct video download link.", {}
+
+            cr = str(resp.headers.get("Content-Range") or "")
+            cl = str(resp.headers.get("Content-Length") or "")
+            total_size = 0
+            if "/" in cr:
+                try:
+                    total_size = int(cr.split("/")[-1].strip())
+                except Exception:
+                    pass
+            if total_size <= 0 and cl.isdigit():
+                total_size = int(cl)
+
+            cd = str(resp.headers.get("Content-Disposition") or "")
+            fname = ""
+            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';\r\n]+)', cd, re.IGNORECASE)
+            if m_fn:
+                fname = unquote(m_fn.group(1)).strip()
+            if not fname:
+                path_name = unquote(Path(urlparse(url).path).name).strip()
+                if path_name and "." in path_name:
+                    fname = path_name
+            if not fname:
+                fname = f"Movie_{int(time.time())}.mp4"
+            if not fname.lower().endswith(VIDEO_EXTS):
+                fname += ".mp4"
+
+            final_url = resp.geturl() or url
+            mime = ctype.split(";")[0].strip() if ctype.startswith("video/") else "video/mp4"
+    except Exception as exc:
+        return False, f"Cannot reach link: {exc}", {}
+
+    raw_probe = run_ffprobe_target_sync(final_url)
+    parsed = parse_ffprobe_data(raw_probe, total_size) if raw_probe else None
+    if not parsed or parsed.get("status") != "working":
+        return False, "Link does not contain a valid playable video stream.", {}
+
+    return True, "", {
+        "url": final_url,
+        "title": fname,
+        "file_size": total_size,
+        "mime_type": mime,
+        "probe": parsed,
+    }
+
+
+def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp, open(dest_path, "wb") as out_f:
+        total = int(resp.headers.get("Content-Length") or state_ref.get("total_size") or 0)
+        if total > 0:
+            state_ref["total_size"] = total
+        done = 0
+        while True:
+            if state_ref.get("cancelled"):
+                raise RuntimeError("Cancelled")
+            chunk = resp.read(262144)
+            if not chunk:
+                break
+            out_f.write(chunk)
+            done += len(chunk)
+            state_ref["downloaded"] = done
+
+
+def ensure_aria2_available_sync() -> bool:
+    if shutil.which("aria2c"):
+        return True
+    try:
+        subprocess.run(
+            ["sudo", "-n", "apt-get", "update", "-qq"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        subprocess.run(
+            ["sudo", "-n", "apt-get", "install", "-y", "-qq", "aria2"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except Exception:
+        pass
+    return bool(shutil.which("aria2c"))
+
+
+def find_largest_video_in_dir(folder: Path) -> Optional[Path]:
+    best_p: Optional[Path] = None
+    best_sz = -1
+    for p in folder.rglob("*"):
+        if p.is_file() and p.suffix.lower() in VIDEO_EXTS:
+            sz = p.stat().st_size
+            if sz > best_sz:
+                best_sz = sz
+                best_p = p
+    return best_p
+
+
+def cleanup_ingest_job(job_id: str):
+    job = ingest_jobs.pop(job_id, None)
+    if job:
+        job["cancelled"] = True
+        proc = job.get("proc")
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        task = job.get("task")
+        if task and not task.done():
+            task.cancel()
+    job_dir = INGEST_DIR / job_id
+    if job_dir.exists():
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+async def upload_and_hotswap_to_telegram(
+    item_id: str,
+    job_id: str,
+    file_path: Path,
+    title: str,
+    duration: int,
+    width: int,
+    height: int,
+    chat_id: int,
+    status_msg: Message,
+    state_ref: dict,
+):
+    last_edit = 0.0
+
+    async def on_upload_progress(current: int, total: int):
+        nonlocal last_edit
+        if state_ref.get("cancelled"):
+            raise RuntimeError("Cancelled")
+        now = time.time()
+        if now - last_edit < 3.5 and current < total:
+            return
+        last_edit = now
+        pct = int((current * 100) / max(1, total))
+        await safe_edit_message(
+            status_msg,
+            f"⬆️ <b>Uploading to Telegram:</b> <code>{pct}%</code> ({fmt_bytes(current)} / {fmt_bytes(total)})\n"
+            f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>",
+        )
+
+    sent_msg = await tg_client.send_video(
+        chat_id=chat_id,
+        video=str(file_path),
+        file_name=title,
+        caption=f"🎬 {title}",
+        duration=max(0, int(duration)),
+        width=max(0, int(width)),
+        height=max(0, int(height)),
+        supports_streaming=True,
+        progress=on_upload_progress,
+    )
+
+    # Hot-swap existing YPlay item to permanent Telegram source without changing item_id
+    items = get_library_items()
+    swapped_pos = 0
+    for idx, row in enumerate(items, start=1):
+        if row.get("id") == item_id:
+            row["source_type"] = "telegram"
+            row["ingest_state"] = ""
+            row["chat_id"] = sent_msg.chat.id
+            row["message_id"] = sent_msg.id
+            row.pop("source_url", None)
+            row.pop("local_file", None)
+            swapped_pos = idx
+            break
+
+    if swapped_pos > 0:
+        write_json(LIBRARY_FILE, items)
+        msg_cache[item_id] = sent_msg
+        broadcast_event("library")
+        await safe_edit_message(
+            status_msg,
+            f"✅ <b>Saved to Telegram & Linked to YPlay (#{swapped_pos})</b>\n"
+            f"🎬 <code>{html.escape(title)}</code>\n"
+            f"<i>File is stored permanently in this chat for future re-use.</i>",
+        )
+    cleanup_ingest_job(job_id)
+
+
+async def run_http_ingest_worker(
+    item_id: str,
+    job_id: str,
+    url: str,
+    title: str,
+    total_size: int,
+    duration: int,
+    width: int,
+    height: int,
+    chat_id: int,
+    status_msg: Message,
+    state_ref: dict,
+):
+    job_dir = INGEST_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    dest_file = job_dir / title
+    try:
+        async with ingest_sem:
+            if state_ref.get("cancelled"):
+                return
+            dl_task = asyncio.create_task(
+                asyncio.to_thread(download_http_to_file_sync, url, dest_file, state_ref)
+            )
+            while not dl_task.done():
+                await asyncio.sleep(3.5)
+                if state_ref.get("cancelled"):
+                    dl_task.cancel()
+                    return
+                done = int(state_ref.get("downloaded") or 0)
+                tot = int(state_ref.get("total_size") or total_size or 0)
+                pct_txt = f"{int((done * 100) / tot)}%" if tot > 0 else fmt_bytes(done)
+                await safe_edit_message(
+                    status_msg,
+                    f"⬇️ <b>Storing in Background:</b> <code>{pct_txt}</code> ({fmt_bytes(done)}{f' / {fmt_bytes(tot)}' if tot > 0 else ''})\n"
+                    f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>\n"
+                    f"<i>Already playing in YPlay!</i>",
+                )
+            await dl_task
+
+            actual_size = dest_file.stat().st_size if dest_file.exists() else 0
+            if actual_size <= 0 or actual_size > MAX_TG_STORE_BYTES:
+                items = get_library_items()
+                for row in items:
+                    if row.get("id") == item_id:
+                        row["ingest_state"] = "direct"
+                        break
+                write_json(LIBRARY_FILE, items)
+                broadcast_event("library")
+                await safe_edit_message(
+                    status_msg,
+                    f"▶️ <b>Direct Play Mode (> 2 GB)</b>\n"
+                    f"🎬 <code>{html.escape(title)}</code>\n"
+                    f"<i>File exceeds 2 GB Telegram limit; streaming directly from link.</i>",
+                )
+                cleanup_ingest_job(job_id)
+                return
+
+            await upload_and_hotswap_to_telegram(
+                item_id, job_id, dest_file, title, duration, width, height, chat_id, status_msg, state_ref
+            )
+    except asyncio.CancelledError:
+        cleanup_ingest_job(job_id)
+    except Exception as exc:
+        print(f"[HTTP Ingest error] {exc}")
+        items = get_library_items()
+        for row in items:
+            if row.get("id") == item_id:
+                row["ingest_state"] = "direct"
+                break
+        write_json(LIBRARY_FILE, items)
+        broadcast_event("library")
+        await safe_edit_message(
+            status_msg,
+            f"⚠️ <b>Background Save Interrupted — Playing via Direct Link</b>\n"
+            f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>",
+        )
+        cleanup_ingest_job(job_id)
+
+
+async def handle_direct_link_add(msg: Message, url: str):
+    status_msg = await msg.reply_text(
+        "🔍 <b>Verifying direct download link...</b>",
+        parse_mode=enums.ParseMode.HTML,
+    )
+    ok, err_msg, meta = await asyncio.to_thread(inspect_http_link_sync, url)
+    if not ok or not meta:
+        await safe_edit_message(
+            status_msg,
+            f"❌ <b>Direct Link Rejected</b>\n{html.escape(err_msg or 'Stream unavailable.')}\n<i>Not added to YPlay.</i>",
+        )
+        return
+
+    final_url = meta["url"]
+    title = meta["title"]
+    total_size = int(meta["file_size"] or 0)
+    parsed = meta["probe"]
+    should_store = 0 < total_size <= MAX_TG_STORE_BYTES
+
+    job_id = uuid.uuid4().hex[:10]
+    item_id = f"ing_{job_id}"
+    item = {
+        "id": item_id,
+        "source_type": "http",
+        "source_url": final_url,
+        "ingest_state": "storing" if should_store else "direct",
+        "title": title,
+        "mime_type": meta["mime_type"],
+        "file_size": total_size,
+        "duration": int(parsed.get("duration") or 0),
+        "width": int(parsed.get("width") or 0),
+        "height": int(parsed.get("height") or 0),
+        "quality": detect_quality(title, int(parsed.get("width") or 0), int(parsed.get("height") or 0)),
+        "audio_codec": parsed.get("audio_codec", ""),
+        "compat_audio": bool(parsed.get("compat_audio", False)),
+        "audio_tracks": parsed.get("audio_tracks", []),
+        "default_audio_idx": int(parsed.get("default_audio_idx", 0)),
+        "subtitles": parsed.get("subtitles", []),
+        "probed": True,
+        "status": "working",
+        "added_at": int(time.time()),
+    }
+
+    _, pos, saved_item = save_media_to_queue(item)
+    table = format_yplay_table_rows([saved_item], start_num=pos)
+
+    if should_store:
+        state_ref = {"cancelled": False, "downloaded": 0, "total_size": total_size}
+        task = asyncio.create_task(
+            run_http_ingest_worker(
+                item_id,
+                job_id,
+                final_url,
+                title,
+                total_size,
+                int(parsed.get("duration") or 0),
+                int(parsed.get("width") or 0),
+                int(parsed.get("height") or 0),
+                msg.chat.id,
+                status_msg,
+                state_ref,
+            )
+        )
+        state_ref["task"] = task
+        ingest_jobs[job_id] = state_ref
+        await safe_edit_message(
+            status_msg,
+            f"<pre>{html.escape(table)}</pre>\n\n"
+            f"✅ Added at position <code>{pos}</code> in YPlay (Playing Now).\n"
+            f"⬇️ <b>Storing to Telegram in background</b> ({fmt_bytes(total_size)})...",
+        )
+    else:
+        await safe_edit_message(
+            status_msg,
+            f"<pre>{html.escape(table)}</pre>\n\n"
+            f"✅ Added at position <code>{pos}</code> in YPlay (<b>Direct Play</b> — > 2 GB).",
+        )
+
+
+async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: Optional[Path] = None):
+    status_msg = await msg.reply_text(
+        "🔍 <b>Connecting to torrent peers & verifying video...</b>",
+        parse_mode=enums.ParseMode.HTML,
+    )
+    has_aria2 = await asyncio.to_thread(ensure_aria2_available_sync)
+    if not has_aria2:
+        if torrent_file and torrent_file.exists():
+            torrent_file.unlink(missing_ok=True)
+        await safe_edit_message(
+            status_msg,
+            "❌ <b>Torrent Engine Unavailable</b>\n<code>aria2c</code> is not installed on server. Not added to YPlay.",
+        )
+        return
+
+    job_id = uuid.uuid4().hex[:10]
+    job_dir = INGEST_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    target_arg = magnet_uri
+    if torrent_file and torrent_file.exists():
+        local_tor = job_dir / "source.torrent"
+        shutil.move(str(torrent_file), str(local_tor))
+        target_arg = str(local_tor)
+
+    cmd = [
+        "aria2c",
+        "--dir", str(job_dir),
+        "--seed-time=0",
+        "--follow-torrent=mem",
+        "--bt-prioritize-piece=head=15M,tail=15M",
+        "--bt-stop-timeout=45",
+        "--max-connection-per-server=4",
+        "--enable-dht=true",
+        "--bt-enable-lpd=true",
+        "--summary-interval=0",
+        "--console-log-level=error",
+        target_arg,
+    ]
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    state_ref = {"cancelled": False, "proc": proc, "completed": False}
+    ingest_jobs[job_id] = state_ref
+
+    # Wait up to 42s for initial ~15 MB of a playable video file
+    video_path: Optional[Path] = None
+    parsed_probe: Optional[dict] = None
+    deadline = time.time() + 42.0
+
+    while time.time() < deadline:
+        if state_ref.get("cancelled"):
+            cleanup_ingest_job(job_id)
+            return
+        cand = await asyncio.to_thread(find_largest_video_in_dir, job_dir)
+        if cand and cand.exists():
+            cur_sz = cand.stat().st_size
+            if cur_sz >= 8 * 1024 * 1024 or proc.returncode is not None:
+                raw_p = await asyncio.to_thread(run_ffprobe_target_sync, str(cand))
+                parsed = parse_ffprobe_data(raw_p, cur_sz) if raw_p else None
+                if parsed and parsed.get("status") == "working":
+                    video_path = cand
+                    parsed_probe = parsed
+                    break
+        if proc.returncode is not None:
+            break
+        await asyncio.sleep(2.0)
+
+    if not video_path or not parsed_probe:
+        cleanup_ingest_job(job_id)
+        await safe_edit_message(
+            status_msg,
+            "❌ <b>Torrent Rejected</b>\nNo active seeders or no playable video stream found.\n<i>Not added to YPlay.</i>",
+        )
+        return
+
+    title = video_path.name
+    total_size = video_path.stat().st_size
+    should_store = 0 < total_size <= MAX_TG_STORE_BYTES
+    item_id = f"ing_{job_id}"
+
+    item = {
+        "id": item_id,
+        "source_type": "torrent",
+        "local_file": str(video_path),
+        "job_id": job_id,
+        "ingest_state": "storing" if should_store else "direct",
+        "title": title,
+        "mime_type": "video/mp4",
+        "file_size": total_size,
+        "duration": int(parsed_probe.get("duration") or 0),
+        "width": int(parsed_probe.get("width") or 0),
+        "height": int(parsed_probe.get("height") or 0),
+        "quality": detect_quality(title, int(parsed_probe.get("width") or 0), int(parsed_probe.get("height") or 0)),
+        "audio_codec": parsed_probe.get("audio_codec", ""),
+        "compat_audio": bool(parsed_probe.get("compat_audio", False)),
+        "audio_tracks": parsed_probe.get("audio_tracks", []),
+        "default_audio_idx": int(parsed_probe.get("default_audio_idx", 0)),
+        "subtitles": parsed_probe.get("subtitles", []),
+        "probed": True,
+        "status": "working",
+        "added_at": int(time.time()),
+    }
+
+    _, pos, saved_item = save_media_to_queue(item)
+    table = format_yplay_table_rows([saved_item], start_num=pos)
+    await safe_edit_message(
+        status_msg,
+        f"<pre>{html.escape(table)}</pre>\n\n"
+        f"✅ Torrent verified & added at position <code>{pos}</code> in YPlay!\n"
+        f"{'⬇️ <b>Storing to Telegram in background...</b>' if should_store else '▶️ <b>Direct Play Mode (> 2 GB)</b>'}",
+    )
+
+    async def monitor_torrent_completion():
+        try:
+            async with ingest_sem:
+                while proc.returncode is None:
+                    if state_ref.get("cancelled"):
+                        return
+                    await asyncio.sleep(3.0)
+                await proc.wait()
+                state_ref["completed"] = True
+                if state_ref.get("cancelled") or not video_path.exists():
+                    return
+
+                final_sz = video_path.stat().st_size
+                if final_sz <= 0:
+                    cleanup_ingest_job(job_id)
+                    return
+
+                if final_sz <= MAX_TG_STORE_BYTES:
+                    await upload_and_hotswap_to_telegram(
+                        item_id,
+                        job_id,
+                        video_path,
+                        title,
+                        int(parsed_probe.get("duration") or 0),
+                        int(parsed_probe.get("width") or 0),
+                        int(parsed_probe.get("height") or 0),
+                        msg.chat.id,
+                        status_msg,
+                        state_ref,
+                    )
+                else:
+                    items = get_library_items()
+                    for row in items:
+                        if row.get("id") == item_id:
+                            row["ingest_state"] = "direct"
+                            row["file_size"] = final_sz
+                            break
+                    write_json(LIBRARY_FILE, items)
+                    broadcast_event("library")
+                    await safe_edit_message(
+                        status_msg,
+                        f"▶️ <b>Torrent Ready — Direct Play (> 2 GB)</b>\n"
+                        f"🎬 <code>{html.escape(title)}</code> ({fmt_bytes(final_sz)})",
+                    )
+        except asyncio.CancelledError:
+            cleanup_ingest_job(job_id)
+        except Exception as exc:
+            print(f"[Torrent monitor error] {exc}")
+
+    state_ref["task"] = asyncio.create_task(monitor_torrent_completion())
 
 
 # =============================================================================
@@ -1671,9 +2253,16 @@ async def on_interactive_input(_, msg: Message):
                 )
                 return
 
+            # .torrent document file support
+            if is_torrent_doc(msg):
+                tmp_tor = INGEST_DIR / f"upload_{uuid.uuid4().hex[:8]}.torrent"
+                await tg_client.download_media(msg, file_name=str(tmp_tor))
+                asyncio.create_task(handle_torrent_add(msg, torrent_file=tmp_tor))
+                return
+
             if not is_video_msg(msg):
                 await msg.reply_text(
-                    "❌ <b>Unsupported File Format</b>\nOnly video files (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>) are accepted. PDFs, images and other formats are rejected.",
+                    "❌ <b>Unsupported File Format</b>\nSend a video file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>), a <code>.torrent</code> file, a Magnet link, or a Direct HTTP download link.",
                     parse_mode=enums.ParseMode.HTML,
                 )
                 return
@@ -1698,6 +2287,21 @@ async def on_interactive_input(_, msg: Message):
             return
 
         text = msg.text.strip()
+
+        # --- /YPlay -> Add via Direct Link or Magnet Link ---
+        if mode == "yp_add":
+            if text.lower().startswith("magnet:?"):
+                asyncio.create_task(handle_torrent_add(msg, magnet_uri=text))
+                return
+            parsed_u = urlparse(text)
+            if parsed_u.scheme in ("http", "https") and parsed_u.netloc and " " not in text:
+                asyncio.create_task(handle_direct_link_add(msg, text))
+                return
+            await msg.reply_text(
+                "❌ <b>Invalid Input</b>\nSend a valid video file, <code>.torrent</code> file, <code>magnet:?</code> link, or <code>http(s)://</code> direct download link.",
+                parse_mode=enums.ParseMode.HTML,
+            )
+            return
 
         # --- /YStream -> Add Channel ---
         if mode == "ys_add":
@@ -1886,21 +2490,27 @@ async def on_interactive_input(_, msg: Message):
 
             remove_set = set(nums)
             kept = []
-            removed_ids = []
+            removed_rows = []
             for idx, row in enumerate(items, start=1):
                 if idx in remove_set:
-                    removed_ids.append(row["id"])
+                    removed_rows.append(row)
                 else:
                     kept.append(row)
 
             write_json(LIBRARY_FILE, kept)
+            removed_ids = [r["id"] for r in removed_rows]
             remove_item_from_all_device_progress(removed_ids)
-            for rid in removed_ids:
+            for row in removed_rows:
+                rid = row["id"]
                 msg_cache.pop(rid, None)
                 purge_item_mem_cache(rid)
                 t = prewarm_tasks.pop(rid, None)
                 if t:
                     t.cancel()
+                if rid.startswith("ing_"):
+                    cleanup_ingest_job(rid.replace("ing_", "", 1))
+                elif row.get("job_id"):
+                    cleanup_ingest_job(str(row["job_id"]))
                 await asyncio.to_thread(delete_item_cache_sync, rid)
 
             broadcast_event("library", {"removed_ids": removed_ids})
@@ -2041,8 +2651,13 @@ async def on_callback(_, cq: CallbackQuery):
             await cq.answer()
             bot_dialog_state[uid] = {"mode": "yp_add"}
             await cq.message.reply_text(
-                "<b>Add File to YPlay</b>\nSend or forward your video file(s) now.\n"
-                "<i>Supports single or bulk video uploads. Non-video files will be rejected.</i>",
+                "<b>Add to YPlay</b>\n"
+                "Send or paste any of the following:\n"
+                "• <b>Video file</b> (<code>.mp4</code>, <code>.mkv</code>, etc.)\n"
+                "• <b>Direct download link</b> (<code>https://...</code>)\n"
+                "• <b>Magnet link</b> (<code>magnet:?xt=...</code>)\n"
+                "• <b>.torrent file</b>\n\n"
+                "<i>Files ≤ 2 GB automatically save to Telegram in the background while you watch.</i>",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
@@ -2131,6 +2746,8 @@ async def shutdown():
     await kill_active_play_proc()
     for t in list(prewarm_tasks.values()):
         t.cancel()
+    for jid in list(ingest_jobs.keys()):
+        cleanup_ingest_job(jid)
     try:
         await tg_client.stop()
     except Exception:
@@ -2254,7 +2871,7 @@ async def api_channel_report_error(num: int):
     return {"ok": True, "num": num, "status": "offline"}
 
 
-# --- YPlay Library (With Isolated Per-Device Progress) ---
+# --- YPlay Library (With Isolated Per-Device Progress & Ingest State) ---
 @app.get("/api/yplay/library")
 async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
@@ -2268,12 +2885,15 @@ async def yplay_library(device_id: str = ""):
     enriched = []
     for idx, x in enumerate(items):
         row = dict(x)
+        stype = row.get("source_type", "telegram")
         f_size = int(row.get("file_size") or 0)
         cur_dur = int(row.get("duration") or 0)
-        if not row.get("probed") or (f_size > 20 * 1024 * 1024 and cur_dur < 30):
+        if stype == "telegram" and (not row.get("probed") or (f_size > 20 * 1024 * 1024 and cur_dur < 30)):
             trigger_prewarm(row)
         row["index"] = idx
         row["number"] = idx + 1
+        row["source_type"] = stype
+        row["ingest_state"] = str(row.get("ingest_state") or "")
         row["quality"] = detect_quality(
             row.get("title", ""),
             int(row.get("width") or 0),
@@ -2345,6 +2965,143 @@ async def yplay_stream(item_ref: str, request: Request):
         raise HTTPException(status_code=404, detail="Movie not found in YPlay queue")
 
     item_id = item["id"]
+    source_type = item.get("source_type", "telegram")
+    mime = item.get("mime_type") or "video/mp4"
+
+    # 1. Local Growing/Downloaded File Stream (Torrents)
+    if source_type == "torrent":
+        local_p = Path(str(item.get("local_file") or ""))
+        if not local_p.exists():
+            raise HTTPException(status_code=404, detail="Torrent stream file missing")
+        total_size = max(int(item.get("file_size") or 0), local_p.stat().st_size)
+        range_header = request.headers.get("range")
+        start_byte = 0
+        end_byte = total_size - 1
+        if range_header and "=" in range_header:
+            try:
+                _, rng = range_header.strip().split("=", 1)
+                s_part, e_part = rng.split("-", 1)
+                if s_part:
+                    start_byte = max(0, int(s_part))
+                if e_part:
+                    end_byte = min(total_size - 1, int(e_part))
+            except Exception:
+                raise HTTPException(status_code=416, detail="Invalid range")
+        length = end_byte - start_byte + 1
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": mime,
+            "Cache-Control": "no-cache",
+            "Content-Length": str(length),
+        }
+        status_code = 200
+        if range_header:
+            headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
+            status_code = 206
+        if request.method == "HEAD":
+            return Response(status_code=status_code, headers=headers)
+
+        job_state = ingest_jobs.get(str(item.get("job_id") or ""))
+
+        async def local_file_gen():
+            pos = start_byte
+            wait_ticks = 0
+            while pos <= end_byte:
+                if SYSTEM_STOPPED or await request.is_disconnected():
+                    break
+                if not local_p.exists():
+                    break
+                avail = local_p.stat().st_size
+                if pos < avail:
+                    to_read = min(262144, avail - pos, end_byte - pos + 1)
+                    data = await asyncio.to_thread(_read_file_slice, local_p, pos, to_read)
+                    if data:
+                        yield data
+                        pos += len(data)
+                        wait_ticks = 0
+                        continue
+                if job_state and job_state.get("completed"):
+                    break
+                wait_ticks += 1
+                if wait_ticks > 120:
+                    break
+                await asyncio.sleep(0.25)
+
+        return StreamingResponse(local_file_gen(), status_code=status_code, headers=headers, media_type=mime)
+
+    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream
+    if source_type == "http":
+        src_url = str(item.get("source_url") or "")
+        total_size = int(item.get("file_size") or 0)
+        range_header = request.headers.get("range")
+        start_byte = 0
+        end_byte = total_size - 1 if total_size > 0 else -1
+        if range_header and "=" in range_header:
+            try:
+                _, rng = range_header.strip().split("=", 1)
+                s_part, e_part = rng.split("-", 1)
+                if s_part:
+                    start_byte = max(0, int(s_part))
+                if e_part and total_size > 0:
+                    end_byte = min(total_size - 1, int(e_part))
+            except Exception:
+                raise HTTPException(status_code=416, detail="Invalid range")
+
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": mime,
+            "Cache-Control": "no-cache",
+        }
+        status_code = 200
+        if total_size > 0 and end_byte >= start_byte:
+            headers["Content-Length"] = str(end_byte - start_byte + 1)
+            if range_header:
+                headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
+                status_code = 206
+
+        if request.method == "HEAD":
+            return Response(status_code=status_code, headers=headers)
+
+        async def http_proxy_gen():
+            req_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "*/*",
+            }
+            if start_byte > 0 or end_byte >= 0:
+                req_headers["Range"] = f"bytes={start_byte}-{end_byte if end_byte >= 0 else ''}"
+            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+            loop = asyncio.get_running_loop()
+
+            def _pump():
+                try:
+                    req = urllib.request.Request(src_url, headers=req_headers)
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        while True:
+                            chunk = resp.read(131072)
+                            if not chunk:
+                                break
+                            fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
+                            fut.result(timeout=15)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=5)
+                    except Exception:
+                        pass
+
+            asyncio.create_task(asyncio.to_thread(_pump))
+            while True:
+                if SYSTEM_STOPPED or await request.is_disconnected():
+                    break
+                blk = await q.get()
+                if blk is None:
+                    break
+                yield blk
+
+        return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
+
+    # 3. Telegram Media Stream (With 48 MB Hot RAM + Disk Block Cache)
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
@@ -2465,6 +3222,12 @@ async def yplay_stream(item_ref: str, request: Request):
     return StreamingResponse(continuous_gen(), status_code=status_code, headers=headers, media_type=mime)
 
 
+def _read_file_slice(path: Path, offset: int, size: int) -> bytes:
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(size)
+
+
 @app.api_route("/api/yplay/play/{item_ref}", methods=["GET", "HEAD"])
 async def yplay_play_stream(
     item_ref: str,
@@ -2573,7 +3336,7 @@ async def yplay_sub_vtt(
     item_ref: str,
     sub_idx: int,
     t: float = 0.0,
-    dur: float = 180.0,
+    dur: float = 600.0,
 ):
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
@@ -2583,13 +3346,22 @@ async def yplay_sub_vtt(
         raise HTTPException(status_code=404, detail="Movie not found")
 
     item_id = item["id"]
-    start_sec = max(0.0, float(t or 0.0))
-    win_sec = min(240.0, max(30.0, float(dur or 180.0)))
+    safe_id = "".join(c for c in item_id if c.isalnum() or c in ("_", "-"))
+    start_sec = max(0, int(t or 0))
+    win_sec = min(900, max(120, int(dur or 600)))
+    cache_file = SUB_CACHE_DIR / f"{safe_id}_{sub_idx}_{start_sec}_{win_sec}.vtt"
+
+    if cache_file.exists() and cache_file.stat().st_size > 15:
+        vtt = await asyncio.to_thread(cache_file.read_text, "utf-8", "ignore")
+        return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
+
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-ss", f"{start_sec:.2f}",
+        "-probesize", "2M",
+        "-analyzeduration", "2000000",
+        "-ss", str(start_sec),
         "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
-        "-t", f"{win_sec:.2f}",
+        "-t", str(win_sec),
         "-vn", "-an",
         "-map", f"0:s:{max(0, sub_idx)}",
         "-f", "webvtt",
@@ -2601,9 +3373,13 @@ async def yplay_sub_vtt(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
-        vtt = out.decode("utf-8", errors="ignore") if out else "WEBVTT\n\n"
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=22)
+        vtt = out.decode("utf-8", errors="ignore").strip() if out else ""
     except Exception:
-        vtt = "WEBVTT\n\n"
+        vtt = ""
 
-    return Response(content=vtt, media_type="text/vtt", headers={"Cache-Control": "no-store"})
+    if not vtt or "-->" not in vtt:
+        raise HTTPException(status_code=422, detail="Subtitle track is empty or unreadable")
+
+    await asyncio.to_thread(cache_file.write_text, vtt + "\n", "utf-8")
+    return Response(content=vtt + "\n", media_type="text/vtt", headers={"Cache-Control": "no-store"})
