@@ -54,15 +54,29 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
-MAX_MEM_BLOCKS = 48  # 48 MiB hot RAM LRU cache
-MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB safe Telegram bot upload cap
+MAX_MEM_BLOCKS = 64  # 64 MiB hot RAM LRU cache
+MAX_TG_STORE_BYTES = 4000 * 1024 * 1024  # Allow up to 4 GB attempt; auto-fallback >2GB if bot API rejects
+MAX_CONCURRENT_PLAY_PROCS = 3
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
+REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
+
+EXTRA_TRACKERS = ",".join([
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "https://tracker.moeblog.cn:443/announce",
+    "https://tracker.zhuqiy.com:443/announce",
+    "https://tracker.pmman.tech:443/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+])
 
 LANG_NAMES = {
     "tam": "Tamil", "ta": "Tamil", "tamil": "Tamil",
@@ -113,7 +127,7 @@ tg_client = Client(
     workdir=str(DATA_DIR),
 )
 
-active_play_proc: Optional[asyncio.subprocess.Process] = None
+active_play_procs: OrderedDict[str, asyncio.subprocess.Process] = OrderedDict()
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 ingest_sem = asyncio.Semaphore(1)
@@ -171,7 +185,6 @@ def init_stores():
     if not isinstance(lib, list):
         write_json(LIBRARY_FILE, [])
     else:
-        # Clean orphaned local ingest items after server restart
         clean_lib = []
         for x in lib:
             if not isinstance(x, dict):
@@ -180,12 +193,15 @@ def init_stores():
             if stype == "telegram":
                 x.setdefault("source_type", "telegram")
                 x["ingest_state"] = ""
+                x["ingest_progress"] = 0
                 clean_lib.append(x)
             elif stype == "http" and x.get("source_url"):
                 x["ingest_state"] = "direct"
+                x["ingest_progress"] = 0
                 clean_lib.append(x)
             elif stype == "torrent" and x.get("local_file") and Path(x["local_file"]).exists():
                 x["ingest_state"] = "direct"
+                x["ingest_progress"] = 0
                 clean_lib.append(x)
         if len(clean_lib) != len(lib):
             write_json(LIBRARY_FILE, clean_lib)
@@ -376,6 +392,29 @@ def truncate_text(text: str, max_len: int) -> str:
     if len(s) <= max_len:
         return s
     return s[: max_len - 2].rstrip() + ".."
+
+
+def render_progress_bar(pct: int, width: int = 12) -> str:
+    p = max(0, min(100, int(pct)))
+    filled = int(round((p / 100.0) * width))
+    return ("█" * filled) + ("░" * (width - filled))
+
+
+def build_ingest_table_html(title: str, size_bytes: int, stage: str, pct: int, note: str = "") -> str:
+    p = max(0, min(100, int(pct)))
+    bar = render_progress_bar(p, 12)
+    rows = [
+        "Field   Details",
+        "--------------------------------------",
+        f"File    {truncate_text(title, 29)}",
+        f"Size    {fmt_bytes(size_bytes) if size_bytes > 0 else 'Streaming'}",
+        f"Stage   {stage}",
+        f"Prog    [{bar}] {p}%",
+    ]
+    out = f"<pre>{html.escape(chr(10).join(rows))}</pre>"
+    if note:
+        out += f"\n{note}"
+    return out
 
 
 # =============================================================================
@@ -932,7 +971,7 @@ async def zero_idle_channel_recovery_loop():
 
 
 # =============================================================================
-# /YPlay — MULTI-SOURCE (TELEGRAM, DIRECT LINK, MAGNET, .TORRENT) & SMART 2GB
+# /YPlay — MULTI-SOURCE (TELEGRAM, DIRECT LINK, MAGNET, .TORRENT) & AUTO-STORE
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1034,11 +1073,12 @@ def get_media_info(msg: Message) -> Optional[dict]:
     width = int(getattr(media, "width", 0) or 0)
     height = int(getattr(media, "height", 0) or 0)
     low = title.lower()
-    likely_compat = bool(re.search(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", low))
+    needs_remux = low.endswith(REMUX_NEEDED_EXTS) or bool(re.search(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", low))
     return {
         "id": f"{msg.chat.id}_{msg.id}",
         "source_type": "telegram",
         "ingest_state": "",
+        "ingest_progress": 0,
         "chat_id": msg.chat.id,
         "message_id": msg.id,
         "title": title,
@@ -1049,7 +1089,7 @@ def get_media_info(msg: Message) -> Optional[dict]:
         "height": height,
         "quality": detect_quality(title, width, height),
         "audio_codec": "",
-        "compat_audio": likely_compat,
+        "compat_audio": needs_remux,
         "audio_tracks": [],
         "default_audio_idx": 0,
         "subtitles": [],
@@ -1070,7 +1110,9 @@ def format_yplay_table_rows(items: list[dict], start_num: int = 1) -> str:
             q_str = detect_quality(m.get("title", ""), int(m.get("width") or 0), int(m.get("height") or 0))
             tracks = m.get("audio_tracks") or []
             lang_cnt = max(1, len({str(t.get("label") or "").lower() for t in tracks if isinstance(t, dict) and t.get("label")})) if tracks else 1
-            st_tag = " · Storing" if m.get("ingest_state") == "storing" else (" · Direct" if m.get("ingest_state") == "direct" else "")
+            st_state = m.get("ingest_state")
+            st_pct = int(m.get("ingest_progress") or 0)
+            st_tag = f" · Storing {st_pct}%" if st_state == "storing" else (" · Direct" if st_state == "direct" else "")
             lines.append(f"{num_str} {title_str}")
             lines.append(f"     {q_str} · {lang_cnt}Lang · 🟢{st_tag}")
     if not items:
@@ -1118,7 +1160,7 @@ def write_block_sync(path: Path, data: bytes):
     os.replace(tmp, path)
 
 
-def put_cached_block(item_id: str, b_idx: int, data: bytes):
+def put_cached_block(item_id: str, b_idx: int, data: bytes, write_disk: bool = True):
     if not data:
         return
     key = (item_id, b_idx)
@@ -1128,7 +1170,8 @@ def put_cached_block(item_id: str, b_idx: int, data: bytes):
         MEM_BLOCK_CACHE[key] = data
         while len(MEM_BLOCK_CACHE) > MAX_MEM_BLOCKS:
             MEM_BLOCK_CACHE.popitem(last=False)
-    asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, b_idx), data))
+    if write_disk:
+        asyncio.create_task(asyncio.to_thread(write_block_sync, block_path(item_id, b_idx), data))
 
 
 async def get_cached_block(item_id: str, b_idx: int) -> Optional[bytes]:
@@ -1151,6 +1194,28 @@ async def get_cached_block(item_id: str, b_idx: int) -> Optional[bytes]:
 def purge_item_mem_cache(item_id: str):
     for k in [k for k in MEM_BLOCK_CACHE if k[0] == item_id]:
         MEM_BLOCK_CACHE.pop(k, None)
+
+
+def seed_head_tail_cache_from_file_sync(item_id: str, src_file: Path):
+    """Pre-populates head & tail blocks into chunk cache so hot-swapped Telegram playback starts instantaneously."""
+    try:
+        if not src_file.exists():
+            return
+        sz = src_file.stat().st_size
+        if sz <= 0:
+            return
+        total_blocks = (sz + CHUNK_SIZE - 1) // CHUNK_SIZE
+        target_blocks = set(range(min(3, total_blocks)))
+        if total_blocks > 3:
+            target_blocks.update(range(max(3, total_blocks - 2), total_blocks))
+        with open(src_file, "rb") as f:
+            for b in sorted(target_blocks):
+                f.seek(b * CHUNK_SIZE)
+                chunk = f.read(CHUNK_SIZE)
+                if chunk:
+                    write_block_sync(block_path(item_id, b), chunk)
+    except Exception:
+        pass
 
 
 def delete_item_cache_sync(item_id: str):
@@ -1229,7 +1294,7 @@ def run_ffprobe_target_sync(target: str) -> Optional[dict]:
         return None
 
 
-def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
+def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> Optional[dict]:
     if not isinstance(data, dict):
         return None
     streams = data.get("streams") or []
@@ -1270,7 +1335,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
             default_audio_idx = tr["index"]
             break
 
-    # Genuine, deduplicated text subtitles only (skip bitmap PGS/DVD subtitles that cannot render in WebVTT)
     subtitles = []
     seen_sub_labels = set()
     s_idx = 0
@@ -1292,7 +1356,10 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
         s_idx += 1
 
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
-    compat = bool(first_codec and first_codec not in NATIVE_AUDIO_CODECS)
+    needs_remux = bool(
+        (first_codec and first_codec not in NATIVE_AUDIO_CODECS)
+        or title_hint.lower().endswith(REMUX_NEEDED_EXTS)
+    )
     w = int(v_stream.get("width") or 0)
     h = int(v_stream.get("height") or 0)
     dur = 0
@@ -1306,7 +1373,7 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
 
     return {
         "audio_codec": first_codec,
-        "compat_audio": compat,
+        "compat_audio": needs_remux,
         "audio_tracks": audio_tracks,
         "default_audio_idx": default_audio_idx,
         "subtitles": subtitles,
@@ -1318,10 +1385,10 @@ def parse_ffprobe_data(data: dict, file_size: int = 0) -> Optional[dict]:
     }
 
 
-def probe_media_sync(item_id: str, file_size: int = 0) -> Optional[dict]:
+def probe_media_sync(item_id: str, file_size: int = 0, title_hint: str = "") -> Optional[dict]:
     raw = run_ffprobe_target_sync(f"http://127.0.0.1:8000/api/yplay/stream/{item_id}")
     if raw:
-        parsed = parse_ffprobe_data(raw, file_size)
+        parsed = parse_ffprobe_data(raw, file_size, title_hint)
         if parsed and (parsed["width"] > 0 or parsed["audio_tracks"]):
             return parsed
     return None
@@ -1339,7 +1406,7 @@ def update_library_probe(item_id: str, info: dict):
             row["subtitles"] = info.get("subtitles", [])
             if info.get("audio_codec"):
                 row["audio_codec"] = info["audio_codec"]
-                row["compat_audio"] = bool(info["compat_audio"])
+            row["compat_audio"] = bool(info.get("compat_audio") or row.get("compat_audio"))
             if info.get("width") and int(info["width"]) > int(row.get("width") or 0):
                 row["width"] = int(info["width"])
             if info.get("height") and int(info["height"]) > int(row.get("height") or 0):
@@ -1358,6 +1425,23 @@ def update_library_probe(item_id: str, info: dict):
         broadcast_event("library")
 
 
+def update_item_ingest_progress(item_id: str, state: str, pct: int, notify_clients: bool = True):
+    items = get_library_items()
+    changed = False
+    for row in items:
+        if row.get("id") == item_id:
+            p_clean = max(0, min(100, int(pct)))
+            if row.get("ingest_state") != state or int(row.get("ingest_progress") or 0) != p_clean:
+                row["ingest_state"] = state
+                row["ingest_progress"] = p_clean
+                changed = True
+            break
+    if changed:
+        write_json(LIBRARY_FILE, items)
+        if notify_clients:
+            broadcast_event("library")
+
+
 def find_yplay_item(item_ref: str) -> tuple[Optional[int], Optional[dict]]:
     items = get_library_items()
     for i, row in enumerate(items):
@@ -1370,17 +1454,15 @@ def find_yplay_item(item_ref: str) -> tuple[Optional[int], Optional[dict]]:
     return None, None
 
 
-async def kill_active_play_proc():
-    global active_play_proc
+async def kill_all_play_procs():
     async with play_proc_lock:
-        proc = active_play_proc
-        active_play_proc = None
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except Exception:
-                pass
+        for key in list(active_play_procs.keys()):
+            proc = active_play_procs.pop(key, None)
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
 
 async def get_tg_message(item: dict, force_refresh: bool = False) -> Message:
@@ -1409,12 +1491,12 @@ async def cache_span(item: dict, start_block: int, count: int):
         while len(buf) >= CHUNK_SIZE and curr_b <= end_b:
             blk = bytes(buf[:CHUNK_SIZE])
             del buf[:CHUNK_SIZE]
-            put_cached_block(item["id"], curr_b, blk)
+            put_cached_block(item["id"], curr_b, blk, write_disk=True)
             curr_b += 1
         if curr_b > end_b:
             break
     if buf and curr_b <= end_b:
-        put_cached_block(item["id"], curr_b, bytes(buf))
+        put_cached_block(item["id"], curr_b, bytes(buf), write_disk=True)
 
 
 async def prewarm_head_tail(item: dict):
@@ -1440,7 +1522,7 @@ async def prewarm_head_tail(item: dict):
                 if not all(block_path(item_id, b).exists() for b in range(tail_start, total_blocks)):
                     await cache_span(item, tail_start, tail_count)
 
-            probe_res = await asyncio.to_thread(probe_media_sync, item_id, total_size)
+            probe_res = await asyncio.to_thread(probe_media_sync, item_id, total_size, item.get("title", ""))
             if probe_res:
                 update_library_probe(item_id, probe_res)
 
@@ -1484,10 +1566,9 @@ def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
 
 
 # =============================================================================
-# DIRECT LINK & TORRENT INGEST + SMART <= 2GB TELEGRAM AUTO-SAVE
+# DIRECT LINK & TORRENT INGEST + SMART TELEGRAM AUTO-STORE
 # =============================================================================
 def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
-    """Verifies HTTP direct link reachability, size, filename, and ffprobe streams."""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
         "Accept": "*/*",
@@ -1534,7 +1615,7 @@ def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
         return False, f"Cannot reach link: {exc}", {}
 
     raw_probe = run_ffprobe_target_sync(final_url)
-    parsed = parse_ffprobe_data(raw_probe, total_size) if raw_probe else None
+    parsed = parse_ffprobe_data(raw_probe, total_size, fname) if raw_probe else None
     if not parsed or parsed.get("status") != "working":
         return False, "Link does not contain a valid playable video stream.", {}
 
@@ -1571,25 +1652,38 @@ def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
             state_ref["downloaded"] = done
 
 
-def ensure_aria2_available_sync() -> bool:
+def ensure_aria2_available_sync() -> tuple[bool, str]:
     if shutil.which("aria2c"):
-        return True
+        return True, ""
     try:
         subprocess.run(
             ["sudo", "-n", "apt-get", "update", "-qq"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=30,
+            timeout=25,
         )
         subprocess.run(
             ["sudo", "-n", "apt-get", "install", "-y", "-qq", "aria2"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=60,
+            timeout=45,
         )
     except Exception:
         pass
-    return bool(shutil.which("aria2c"))
+    if shutil.which("aria2c"):
+        return True, ""
+    return False, "aria2c torrent engine is not installed on the Azure VM. Run: sudo apt install -y aria2"
+
+
+def get_actual_file_bytes(p: Path) -> int:
+    """Returns actual bytes written to disk (ignoring sparse logical size)."""
+    try:
+        st = p.stat()
+        if hasattr(st, "st_blocks") and st.st_blocks > 0:
+            return min(st.st_size, st.st_blocks * 512)
+        return st.st_size
+    except Exception:
+        return 0
 
 
 def find_largest_video_in_dir(folder: Path) -> Optional[Path]:
@@ -1635,21 +1729,35 @@ async def upload_and_hotswap_to_telegram(
     state_ref: dict,
 ):
     last_edit = 0.0
+    last_broadcast_pct = -10
+    total_sz = file_path.stat().st_size if file_path.exists() else 0
 
     async def on_upload_progress(current: int, total: int):
-        nonlocal last_edit
+        nonlocal last_edit, last_broadcast_pct
         if state_ref.get("cancelled"):
             raise RuntimeError("Cancelled")
         now = time.time()
-        if now - last_edit < 3.5 and current < total:
+        raw_pct = int((current * 100) / max(1, total))
+        # Map upload phase to 50%..99% of overall storing progress
+        overall_pct = min(99, 50 + (raw_pct // 2))
+
+        if abs(overall_pct - last_broadcast_pct) >= 6:
+            last_broadcast_pct = overall_pct
+            update_item_ingest_progress(item_id, "storing", overall_pct, notify_clients=True)
+
+        if now - last_edit < 3.8 and current < total:
             return
         last_edit = now
-        pct = int((current * 100) / max(1, total))
-        await safe_edit_message(
-            status_msg,
-            f"⬆️ <b>Uploading to Telegram:</b> <code>{pct}%</code> ({fmt_bytes(current)} / {fmt_bytes(total)})\n"
-            f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>",
+        table_html = build_ingest_table_html(
+            title,
+            total,
+            "Uploading to Telegram",
+            overall_pct,
         )
+        await safe_edit_message(status_msg, table_html)
+
+    # Pre-seed head/tail cache blocks before hot-swapping so Telegram playback has zero stutter
+    await asyncio.to_thread(seed_head_tail_cache_from_file_sync, item_id, file_path)
 
     sent_msg = await tg_client.send_video(
         chat_id=chat_id,
@@ -1663,15 +1771,16 @@ async def upload_and_hotswap_to_telegram(
         progress=on_upload_progress,
     )
 
-    # Hot-swap existing YPlay item to permanent Telegram source without changing item_id
     items = get_library_items()
     swapped_pos = 0
     for idx, row in enumerate(items, start=1):
         if row.get("id") == item_id:
             row["source_type"] = "telegram"
             row["ingest_state"] = ""
+            row["ingest_progress"] = 0
             row["chat_id"] = sent_msg.chat.id
             row["message_id"] = sent_msg.id
+            row["file_size"] = total_sz or row.get("file_size") or 0
             row.pop("source_url", None)
             row.pop("local_file", None)
             swapped_pos = idx
@@ -1681,12 +1790,14 @@ async def upload_and_hotswap_to_telegram(
         write_json(LIBRARY_FILE, items)
         msg_cache[item_id] = sent_msg
         broadcast_event("library")
-        await safe_edit_message(
-            status_msg,
-            f"✅ <b>Saved to Telegram & Linked to YPlay (#{swapped_pos})</b>\n"
-            f"🎬 <code>{html.escape(title)}</code>\n"
-            f"<i>File is stored permanently in this chat for future re-use.</i>",
+        done_html = build_ingest_table_html(
+            title,
+            total_sz,
+            f"Saved in Telegram (#{swapped_pos})",
+            100,
+            "<i>Stored permanently in this chat for future re-use.</i>",
         )
+        await safe_edit_message(status_msg, done_html)
     cleanup_ingest_job(job_id)
 
 
@@ -1713,6 +1824,7 @@ async def run_http_ingest_worker(
             dl_task = asyncio.create_task(
                 asyncio.to_thread(download_http_to_file_sync, url, dest_file, state_ref)
             )
+            last_bcast = -10
             while not dl_task.done():
                 await asyncio.sleep(3.5)
                 if state_ref.get("cancelled"):
@@ -1720,51 +1832,59 @@ async def run_http_ingest_worker(
                     return
                 done = int(state_ref.get("downloaded") or 0)
                 tot = int(state_ref.get("total_size") or total_size or 0)
-                pct_txt = f"{int((done * 100) / tot)}%" if tot > 0 else fmt_bytes(done)
-                await safe_edit_message(
-                    status_msg,
-                    f"⬇️ <b>Storing in Background:</b> <code>{pct_txt}</code> ({fmt_bytes(done)}{f' / {fmt_bytes(tot)}' if tot > 0 else ''})\n"
-                    f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>\n"
-                    f"<i>Already playing in YPlay!</i>",
+                dl_pct = int((done * 100) / tot) if tot > 0 else 25
+                # Download phase maps to 0%..50% of overall storing progress
+                overall_pct = min(50, dl_pct // 2)
+                if abs(overall_pct - last_bcast) >= 6:
+                    last_bcast = overall_pct
+                    update_item_ingest_progress(item_id, "storing", overall_pct, notify_clients=True)
+
+                table_html = build_ingest_table_html(
+                    title,
+                    tot,
+                    "Downloading",
+                    overall_pct,
                 )
+                await safe_edit_message(status_msg, table_html)
             await dl_task
 
             actual_size = dest_file.stat().st_size if dest_file.exists() else 0
             if actual_size <= 0 or actual_size > MAX_TG_STORE_BYTES:
-                items = get_library_items()
-                for row in items:
-                    if row.get("id") == item_id:
-                        row["ingest_state"] = "direct"
-                        break
-                write_json(LIBRARY_FILE, items)
-                broadcast_event("library")
+                update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                 await safe_edit_message(
                     status_msg,
-                    f"▶️ <b>Direct Play Mode (> 2 GB)</b>\n"
-                    f"🎬 <code>{html.escape(title)}</code>\n"
-                    f"<i>File exceeds 2 GB Telegram limit; streaming directly from link.</i>",
+                    build_ingest_table_html(title, actual_size, "Direct Play (> 4 GB)", 100),
                 )
                 cleanup_ingest_job(job_id)
                 return
 
-            await upload_and_hotswap_to_telegram(
-                item_id, job_id, dest_file, title, duration, width, height, chat_id, status_msg, state_ref
-            )
+            try:
+                await upload_and_hotswap_to_telegram(
+                    item_id, job_id, dest_file, title, duration, width, height, chat_id, status_msg, state_ref
+                )
+            except Exception as up_exc:
+                # If file > 2 GB and bot API rejects upload, switch cleanly to Direct Play without breaking stream
+                print(f"[Telegram upload fallback to Direct Play] {up_exc}")
+                update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
+                await safe_edit_message(
+                    status_msg,
+                    build_ingest_table_html(
+                        title,
+                        actual_size,
+                        "Direct Play (Bot >2GB Limit)",
+                        100,
+                        "<i>Streaming directly from link without Telegram storage.</i>",
+                    ),
+                )
+                cleanup_ingest_job(job_id)
     except asyncio.CancelledError:
         cleanup_ingest_job(job_id)
     except Exception as exc:
         print(f"[HTTP Ingest error] {exc}")
-        items = get_library_items()
-        for row in items:
-            if row.get("id") == item_id:
-                row["ingest_state"] = "direct"
-                break
-        write_json(LIBRARY_FILE, items)
-        broadcast_event("library")
+        update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
         await safe_edit_message(
             status_msg,
-            f"⚠️ <b>Background Save Interrupted — Playing via Direct Link</b>\n"
-            f"🎬 <code>{html.escape(truncate_text(title, 42))}</code>",
+            build_ingest_table_html(title, total_size, "Direct Play Mode", 100),
         )
         cleanup_ingest_job(job_id)
 
@@ -1795,6 +1915,7 @@ async def handle_direct_link_add(msg: Message, url: str):
         "source_type": "http",
         "source_url": final_url,
         "ingest_state": "storing" if should_store else "direct",
+        "ingest_progress": 1 if should_store else 0,
         "title": title,
         "mime_type": meta["mime_type"],
         "file_size": total_size,
@@ -1813,7 +1934,6 @@ async def handle_direct_link_add(msg: Message, url: str):
     }
 
     _, pos, saved_item = save_media_to_queue(item)
-    table = format_yplay_table_rows([saved_item], start_num=pos)
 
     if should_store:
         state_ref = {"cancelled": False, "downloaded": 0, "total_size": total_size}
@@ -1836,30 +1956,37 @@ async def handle_direct_link_add(msg: Message, url: str):
         ingest_jobs[job_id] = state_ref
         await safe_edit_message(
             status_msg,
-            f"<pre>{html.escape(table)}</pre>\n\n"
-            f"✅ Added at position <code>{pos}</code> in YPlay (Playing Now).\n"
-            f"⬇️ <b>Storing to Telegram in background</b> ({fmt_bytes(total_size)})...",
+            build_ingest_table_html(
+                title,
+                total_size,
+                f"Added #{pos} · Downloading",
+                1,
+            ),
         )
     else:
         await safe_edit_message(
             status_msg,
-            f"<pre>{html.escape(table)}</pre>\n\n"
-            f"✅ Added at position <code>{pos}</code> in YPlay (<b>Direct Play</b> — > 2 GB).",
+            build_ingest_table_html(
+                title,
+                total_size,
+                f"Added #{pos} · Direct Play",
+                100,
+            ),
         )
 
 
 async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: Optional[Path] = None):
     status_msg = await msg.reply_text(
-        "🔍 <b>Connecting to torrent peers & verifying video...</b>",
+        "🔍 <b>Connecting to torrent peers...</b>",
         parse_mode=enums.ParseMode.HTML,
     )
-    has_aria2 = await asyncio.to_thread(ensure_aria2_available_sync)
+    has_aria2, aria_err = await asyncio.to_thread(ensure_aria2_available_sync)
     if not has_aria2:
         if torrent_file and torrent_file.exists():
             torrent_file.unlink(missing_ok=True)
         await safe_edit_message(
             status_msg,
-            "❌ <b>Torrent Engine Unavailable</b>\n<code>aria2c</code> is not installed on server. Not added to YPlay.",
+            f"❌ <b>Torrent Rejected</b>\n{html.escape(aria_err)}\n<i>Not added to YPlay.</i>",
         )
         return
 
@@ -1876,13 +2003,19 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
     cmd = [
         "aria2c",
         "--dir", str(job_dir),
+        "--file-allocation=none",
         "--seed-time=0",
         "--follow-torrent=mem",
         "--bt-prioritize-piece=head=15M,tail=15M",
-        "--bt-stop-timeout=45",
+        "--bt-stop-timeout=35",
         "--max-connection-per-server=4",
         "--enable-dht=true",
+        "--dht-entry-point=dht.transmissionbt.com:6881",
+        "--dht-entry-point=router.bittorrent.com:6881",
+        "--dht-entry-point=router.utorrent.com:6881",
         "--bt-enable-lpd=true",
+        "--enable-peer-exchange=true",
+        f"--bt-tracker={EXTRA_TRACKERS}",
         "--summary-interval=0",
         "--console-log-level=error",
         target_arg,
@@ -1891,15 +2024,15 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
     )
     state_ref = {"cancelled": False, "proc": proc, "completed": False}
     ingest_jobs[job_id] = state_ref
 
-    # Wait up to 42s for initial ~15 MB of a playable video file
+    # Wait up to 38s for at least 6 MB of actual downloaded video bytes
     video_path: Optional[Path] = None
     parsed_probe: Optional[dict] = None
-    deadline = time.time() + 42.0
+    deadline = time.time() + 38.0
 
     while time.time() < deadline:
         if state_ref.get("cancelled"):
@@ -1907,10 +2040,11 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
             return
         cand = await asyncio.to_thread(find_largest_video_in_dir, job_dir)
         if cand and cand.exists():
-            cur_sz = cand.stat().st_size
-            if cur_sz >= 8 * 1024 * 1024 or proc.returncode is not None:
+            real_bytes = await asyncio.to_thread(get_actual_file_bytes, cand)
+            logical_sz = cand.stat().st_size
+            if real_bytes >= 6 * 1024 * 1024 or (proc.returncode is not None and real_bytes > 512 * 1024):
                 raw_p = await asyncio.to_thread(run_ffprobe_target_sync, str(cand))
-                parsed = parse_ffprobe_data(raw_p, cur_sz) if raw_p else None
+                parsed = parse_ffprobe_data(raw_p, logical_sz, cand.name) if raw_p else None
                 if parsed and parsed.get("status") == "working":
                     video_path = cand
                     parsed_probe = parsed
@@ -1920,10 +2054,18 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         await asyncio.sleep(2.0)
 
     if not video_path or not parsed_probe:
+        err_detail = "No active seeders or peers responded within 35s."
+        if proc.returncode is not None and proc.stderr:
+            try:
+                raw_err = (await asyncio.wait_for(proc.stderr.read(600), timeout=1.0)).decode("utf-8", errors="ignore").strip()
+                if raw_err:
+                    err_detail = truncate_text(raw_err.splitlines()[-1], 140)
+            except Exception:
+                pass
         cleanup_ingest_job(job_id)
         await safe_edit_message(
             status_msg,
-            "❌ <b>Torrent Rejected</b>\nNo active seeders or no playable video stream found.\n<i>Not added to YPlay.</i>",
+            f"❌ <b>Torrent Rejected</b>\n{html.escape(err_detail)}\n<i>Not added to YPlay.</i>",
         )
         return
 
@@ -1938,6 +2080,7 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         "local_file": str(video_path),
         "job_id": job_id,
         "ingest_state": "storing" if should_store else "direct",
+        "ingest_progress": 2 if should_store else 0,
         "title": title,
         "mime_type": "video/mp4",
         "file_size": total_size,
@@ -1956,21 +2099,42 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
     }
 
     _, pos, saved_item = save_media_to_queue(item)
-    table = format_yplay_table_rows([saved_item], start_num=pos)
     await safe_edit_message(
         status_msg,
-        f"<pre>{html.escape(table)}</pre>\n\n"
-        f"✅ Torrent verified & added at position <code>{pos}</code> in YPlay!\n"
-        f"{'⬇️ <b>Storing to Telegram in background...</b>' if should_store else '▶️ <b>Direct Play Mode (> 2 GB)</b>'}",
+        build_ingest_table_html(
+            title,
+            total_size,
+            f"Added #{pos} · {'Downloading' if should_store else 'Direct Play'}",
+            2 if should_store else 100,
+        ),
     )
 
     async def monitor_torrent_completion():
         try:
             async with ingest_sem:
+                last_bcast = -10
                 while proc.returncode is None:
                     if state_ref.get("cancelled"):
                         return
-                    await asyncio.sleep(3.0)
+                    await asyncio.sleep(3.5)
+                    if video_path.exists():
+                        real_b = await asyncio.to_thread(get_actual_file_bytes, video_path)
+                        tot_b = max(total_size, video_path.stat().st_size)
+                        dl_pct = int((real_b * 100) / max(1, tot_b))
+                        overall_pct = min(50, dl_pct // 2)
+                        if should_store and abs(overall_pct - last_bcast) >= 6:
+                            last_bcast = overall_pct
+                            update_item_ingest_progress(item_id, "storing", overall_pct, notify_clients=True)
+                        await safe_edit_message(
+                            status_msg,
+                            build_ingest_table_html(
+                                title,
+                                tot_b,
+                                "Downloading Torrent" if should_store else "Buffering Torrent",
+                                overall_pct if should_store else dl_pct,
+                            ),
+                        )
+
                 await proc.wait()
                 state_ref["completed"] = True
                 if state_ref.get("cancelled") or not video_path.exists():
@@ -1982,31 +2146,30 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
                     return
 
                 if final_sz <= MAX_TG_STORE_BYTES:
-                    await upload_and_hotswap_to_telegram(
-                        item_id,
-                        job_id,
-                        video_path,
-                        title,
-                        int(parsed_probe.get("duration") or 0),
-                        int(parsed_probe.get("width") or 0),
-                        int(parsed_probe.get("height") or 0),
-                        msg.chat.id,
-                        status_msg,
-                        state_ref,
-                    )
+                    try:
+                        await upload_and_hotswap_to_telegram(
+                            item_id,
+                            job_id,
+                            video_path,
+                            title,
+                            int(parsed_probe.get("duration") or 0),
+                            int(parsed_probe.get("width") or 0),
+                            int(parsed_probe.get("height") or 0),
+                            msg.chat.id,
+                            status_msg,
+                            state_ref,
+                        )
+                    except Exception:
+                        update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
+                        await safe_edit_message(
+                            status_msg,
+                            build_ingest_table_html(title, final_sz, "Direct Play (Bot >2GB Limit)", 100),
+                        )
                 else:
-                    items = get_library_items()
-                    for row in items:
-                        if row.get("id") == item_id:
-                            row["ingest_state"] = "direct"
-                            row["file_size"] = final_sz
-                            break
-                    write_json(LIBRARY_FILE, items)
-                    broadcast_event("library")
+                    update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                     await safe_edit_message(
                         status_msg,
-                        f"▶️ <b>Torrent Ready — Direct Play (> 2 GB)</b>\n"
-                        f"🎬 <code>{html.escape(title)}</code> ({fmt_bytes(final_sz)})",
+                        build_ingest_table_html(title, final_sz, "Direct Play (> 4 GB)", 100),
                     )
         except asyncio.CancelledError:
             cleanup_ingest_job(job_id)
@@ -2174,7 +2337,7 @@ async def cmd_shutdown(_, msg: Message):
             return
         bot_dialog_state.pop(int(msg.from_user.id), None)
         set_system_stopped(True)
-        asyncio.create_task(kill_active_play_proc())
+        asyncio.create_task(kill_all_play_procs())
         await msg.reply_text(
             "<b>System Shutdown Activated.</b>\nAll TV & Browser screens are now blacked out with the System Shutdown alert.\nSend /resume to continue playback immediately.",
             parse_mode=enums.ParseMode.HTML,
@@ -2253,7 +2416,6 @@ async def on_interactive_input(_, msg: Message):
                 )
                 return
 
-            # .torrent document file support
             if is_torrent_doc(msg):
                 tmp_tor = INGEST_DIR / f"upload_{uuid.uuid4().hex[:8]}.torrent"
                 await tg_client.download_media(msg, file_name=str(tmp_tor))
@@ -2656,8 +2818,7 @@ async def on_callback(_, cq: CallbackQuery):
                 "• <b>Video file</b> (<code>.mp4</code>, <code>.mkv</code>, etc.)\n"
                 "• <b>Direct download link</b> (<code>https://...</code>)\n"
                 "• <b>Magnet link</b> (<code>magnet:?xt=...</code>)\n"
-                "• <b>.torrent file</b>\n\n"
-                "<i>Files ≤ 2 GB automatically save to Telegram in the background while you watch.</i>",
+                "• <b>.torrent file</b>",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
@@ -2743,7 +2904,7 @@ async def startup():
 @app.on_event("shutdown")
 async def shutdown():
     flush_devices_to_disk(force=True)
-    await kill_active_play_proc()
+    await kill_all_play_procs()
     for t in list(prewarm_tasks.values()):
         t.cancel()
     for jid in list(ingest_jobs.keys()):
@@ -2871,7 +3032,7 @@ async def api_channel_report_error(num: int):
     return {"ok": True, "num": num, "status": "offline"}
 
 
-# --- YPlay Library (With Isolated Per-Device Progress & Ingest State) ---
+# --- YPlay Library (With Isolated Per-Device Progress & Ingest Progress) ---
 @app.get("/api/yplay/library")
 async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
@@ -2894,6 +3055,7 @@ async def yplay_library(device_id: str = ""):
         row["number"] = idx + 1
         row["source_type"] = stype
         row["ingest_state"] = str(row.get("ingest_state") or "")
+        row["ingest_progress"] = int(row.get("ingest_progress") or 0)
         row["quality"] = detect_quality(
             row.get("title", ""),
             int(row.get("width") or 0),
@@ -3011,7 +3173,7 @@ async def yplay_stream(item_ref: str, request: Request):
                     break
                 if not local_p.exists():
                     break
-                avail = local_p.stat().st_size
+                avail = await asyncio.to_thread(get_actual_file_bytes, local_p)
                 if pos < avail:
                     to_read = min(262144, avail - pos, end_byte - pos + 1)
                     data = await asyncio.to_thread(_read_file_slice, local_p, pos, to_read)
@@ -3029,7 +3191,7 @@ async def yplay_stream(item_ref: str, request: Request):
 
         return StreamingResponse(local_file_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream
+    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream (With 1MB Hot RAM LRU Cache)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -3063,12 +3225,30 @@ async def yplay_stream(item_ref: str, request: Request):
             return Response(status_code=status_code, headers=headers)
 
         async def http_proxy_gen():
+            pos = start_byte
+            # Serve any cached 1MB RAM blocks first
+            while total_size > 0 and pos <= end_byte:
+                b_idx = pos // CHUNK_SIZE
+                hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
+                if hit is None:
+                    break
+                MEM_BLOCK_CACHE.move_to_end((item_id, b_idx))
+                b_off = pos % CHUNK_SIZE
+                if b_off >= len(hit):
+                    break
+                take = min(len(hit) - b_off, end_byte - pos + 1)
+                yield hit[b_off : b_off + take]
+                pos += take
+
+            if total_size > 0 and pos > end_byte:
+                return
+
             req_headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
                 "Accept": "*/*",
             }
-            if start_byte > 0 or end_byte >= 0:
-                req_headers["Range"] = f"bytes={start_byte}-{end_byte if end_byte >= 0 else ''}"
+            if pos > 0 or end_byte >= 0:
+                req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
             q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
             loop = asyncio.get_running_loop()
 
@@ -3091,6 +3271,10 @@ async def yplay_stream(item_ref: str, request: Request):
                         pass
 
             asyncio.create_task(asyncio.to_thread(_pump))
+            blk_idx = pos // CHUNK_SIZE
+            blk_off = pos % CHUNK_SIZE
+            blk_buf = bytearray() if blk_off == 0 else None
+
             while True:
                 if SYSTEM_STOPPED or await request.is_disconnected():
                     break
@@ -3098,10 +3282,16 @@ async def yplay_stream(item_ref: str, request: Request):
                 if blk is None:
                     break
                 yield blk
+                if blk_buf is not None:
+                    blk_buf.extend(blk)
+                    while len(blk_buf) >= CHUNK_SIZE:
+                        put_cached_block(item_id, blk_idx, bytes(blk_buf[:CHUNK_SIZE]), write_disk=False)
+                        del blk_buf[:CHUNK_SIZE]
+                        blk_idx += 1
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 3. Telegram Media Stream (With 48 MB Hot RAM + Disk Block Cache)
+    # 3. Telegram Media Stream (With 64 MB Hot RAM + Disk Block Cache)
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
@@ -3191,7 +3381,7 @@ async def yplay_stream(item_ref: str, request: Request):
                     while len(buf) >= CHUNK_SIZE:
                         blk_bytes = bytes(buf[:CHUNK_SIZE])
                         del buf[:CHUNK_SIZE]
-                        put_cached_block(item_id, stream_block, blk_bytes)
+                        put_cached_block(item_id, stream_block, blk_bytes, write_disk=True)
                         stream_block += 1
 
                     if pos > end_byte:
@@ -3201,7 +3391,7 @@ async def yplay_stream(item_ref: str, request: Request):
                         break
 
                 if buf:
-                    put_cached_block(item_id, stream_block, bytes(buf))
+                    put_cached_block(item_id, stream_block, bytes(buf), write_disk=True)
             except Exception as exc:
                 msg_cache.pop(item_id, None)
                 retries += 1
@@ -3235,8 +3425,8 @@ async def yplay_play_stream(
     t: float = 0.0,
     q: str = "orig",
     a: int = 0,
+    device_id: str = "",
 ):
-    global active_play_proc
     if SYSTEM_STOPPED:
         raise HTTPException(status_code=503, detail="System shutdown")
 
@@ -3252,6 +3442,7 @@ async def yplay_play_stream(
     audio_idx = max(0, int(a or 0))
     q_clean = str(q or "orig").lower()
     is_transcode = q_clean in ("720", "480", "360")
+    dev_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:48] or f"anon_{uuid.uuid4().hex[:8]}"
 
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
@@ -3273,11 +3464,12 @@ async def yplay_play_stream(
         h = int(q_clean)
         rate = "1600k" if h == 720 else ("850k" if h == 480 else "480k")
         buf = "3200k" if h == 720 else ("1700k" if h == 480 else "960k")
+        # Force 16-pixel aligned width & yuv420p so Android TV hardware decoders never show stride stripes
         cmd.extend([
-            "-vf", f"scale=-2:{h}",
+            "-vf", f"scale=trunc(oh*a/16)*16:{h},format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-crf", "26", "-maxrate", rate, "-bufsize", buf,
-            "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-threads", "2",
+            "-fps_mode", "cfr", "-threads", "2",
         ])
     else:
         cmd.extend(["-c:v", "copy"])
@@ -3292,20 +3484,27 @@ async def yplay_play_stream(
     ])
 
     async with play_proc_lock:
-        if active_play_proc and active_play_proc.returncode is None:
+        old_proc = active_play_procs.pop(dev_key, None)
+        if old_proc and old_proc.returncode is None:
             try:
-                active_play_proc.kill()
+                old_proc.kill()
             except Exception:
                 pass
+        while len(active_play_procs) >= MAX_CONCURRENT_PLAY_PROCS:
+            _, oldest = active_play_procs.popitem(last=False)
+            if oldest and oldest.returncode is None:
+                try:
+                    oldest.kill()
+                except Exception:
+                    pass
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        active_play_proc = proc
+        active_play_procs[dev_key] = proc
 
     async def remux_gen():
-        global active_play_proc
         try:
             while True:
                 if SYSTEM_STOPPED or await request.is_disconnected():
@@ -3320,8 +3519,9 @@ async def yplay_play_stream(
                     proc.kill()
                 except Exception:
                     pass
-            if active_play_proc is proc:
-                active_play_proc = None
+            async with play_proc_lock:
+                if active_play_procs.get(dev_key) is proc:
+                    active_play_procs.pop(dev_key, None)
 
     return StreamingResponse(
         remux_gen(),
