@@ -188,19 +188,21 @@
       to { transform: rotate(360deg); }
     }
 
-    /* Double-Back Exit Toast & Status Pill */
+    /* Double-Back Exit Toast & Status Popup Alert Pill */
     .exit-toast,
     .hud-toast {
       position: fixed;
       left: 50%;
       z-index: 80;
-      background: rgba(12, 16, 24, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(12, 16, 24, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       color: #fff;
       font-size: 0.85rem;
       font-weight: 700;
-      padding: 9px 20px;
+      padding: 10px 22px;
       border-radius: 99px;
+      max-width: 90vw;
+      text-align: center;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.14s ease, transform 0.14s ease;
@@ -1021,7 +1023,7 @@
     <!-- Clean White Center Loader Ring -->
     <div id="centerLoader" class="center-loader show"></div>
 
-    <!-- Double-Back Exit Toast & Status Pill -->
+    <!-- Double-Back Exit Toast & Status Popup Alert Pill -->
     <div id="exitToast" class="exit-toast">Press Back again to exit</div>
     <div id="hudToast" class="hud-toast">Screen: Fit</div>
 
@@ -1347,7 +1349,7 @@
     const liveListPane = document.getElementById("liveListPane");
     const yplayListPane = document.getElementById("yplayListPane");
 
-    /* Reusable Non-Intrusive HUD Toast */
+    /* Reusable Non-Intrusive HUD Popup Alert Toast */
     let hudToastTimer = null;
     function showHudToast(text, durationMs = 1500) {
       hudToast.textContent = text;
@@ -1499,6 +1501,7 @@
     let activeYPlayId = "";
     let activeYPlayIdx = -1;
     let populatedTracksSig = "";
+    const handledExpiredIds = new Set();
     let drawerTab = "live";
     let isLive = true;
     let hudTimer = null;
@@ -1561,6 +1564,50 @@
     function qualityRank(label) {
       const map = { "4K": 2160, "2K": 1440, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360 };
       return map[label] || 720;
+    }
+
+    /* =========================================================================
+       EXPIRED DIRECT LINK POPUP ALERT & CLEAN AUTO-SWITCH TO NEXT FILE
+    ========================================================================= */
+    async function handleExpiredDirectLink(itemId, customTitle = "") {
+      const cleanId = String(itemId || "");
+      if (!cleanId || handledExpiredIds.has(cleanId)) return;
+      handledExpiredIds.add(cleanId);
+
+      const prevIdx = yplayItems.findIndex((x) => String(x.id) === cleanId);
+      const removedItem = prevIdx >= 0 ? yplayItems[prevIdx] : null;
+      const displayTitle = customTitle || (removedItem && removedItem.title) || "Direct link";
+
+      safeRemoveStorage(devProgressKey(cleanId));
+
+      if (prevIdx >= 0) {
+        yplayItems = yplayItems.filter((x) => String(x.id) !== cleanId);
+        yplaySig = "";
+        renderYPlayListPane();
+      }
+
+      if (!isLive && String(activeYPlayId) === cleanId) {
+        hideError();
+        if (yplayItems.length > 0) {
+          showHudToast(`Link expired: ${displayTitle.slice(0, 26)} — switching to next file`, 2600);
+          const nextIdx = prevIdx >= 0 && prevIdx < yplayItems.length ? prevIdx : 0;
+          await loadYPlay(nextIdx, true);
+        } else {
+          showHudToast("Direct link expired — returning to Live TV", 2600);
+          const online = getOnlineChannels();
+          if (online.length > 0) {
+            await playChannel(online[0], true, true);
+          } else {
+            await cleanupPlayers();
+            showSimpleError(
+              "Direct Link Expired",
+              "This temporary direct link has expired and was removed from YPlay.",
+              "Open Menu",
+              "live_retry"
+            );
+          }
+        }
+      }
     }
 
     /* =========================================================================
@@ -1694,15 +1741,22 @@
       if (!window.EventSource) return;
       try {
         eventSource = new EventSource(`${DIRECT_STREAM_URL}/api/events`);
-        eventSource.onmessage = (ev) => {
+        eventSource.onmessage = async (ev) => {
           try {
             const msg = JSON.parse(ev.data);
             if (!msg) return;
             if (typeof msg.stopped === "boolean") {
-              applySystemStopped(msg.stopped);
+              await applySystemStopped(msg.stopped);
             }
             if (msg.type === "channels") fetchChannels(true);
-            if (msg.type === "library") fetchYPlay(true);
+            if (msg.type === "library") {
+              if (Array.isArray(msg.expired_ids) && msg.expired_ids.length > 0) {
+                for (const eid of msg.expired_ids) {
+                  await handleExpiredDirectLink(eid, msg.expired_title || "");
+                }
+              }
+              fetchYPlay(true);
+            }
           } catch (_) {}
         };
         eventSource.onerror = () => {
@@ -3375,12 +3429,33 @@
         if (ch) handleLiveFallback(ch, true, playSessionId);
         return;
       }
-      if (!isLive && activeYPlayId && errorRetries < 3) {
-        errorRetries += 1;
-        await resolveDirectTunnel();
-        restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
-      } else {
-        showSimpleError("Playback Error", "Unable to continue playback right now. Tap Retry to resume from your saved position.", "Retry", "vod_retry");
+
+      if (!isLive && activeYPlayId) {
+        const curItem = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+        if (!curItem) {
+          await handleExpiredDirectLink(activeYPlayId);
+          return;
+        }
+        if (curItem.source_type === "http") {
+          try {
+            const resp = await fetch(`${WORKER_URL}/api/yplay/report_expired/${encodeURIComponent(curItem.id)}`, {
+              method: "POST",
+            });
+            const data = await resp.json();
+            if (data && data.expired) {
+              await handleExpiredDirectLink(curItem.id, curItem.title);
+              return;
+            }
+          } catch (_) {}
+        }
+
+        if (errorRetries < 3) {
+          errorRetries += 1;
+          await resolveDirectTunnel();
+          restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
+        } else {
+          showSimpleError("Playback Error", "Unable to continue playback right now. Tap Retry to resume from your saved position.", "Retry", "vod_retry");
+        }
       }
     });
 
@@ -3925,6 +4000,7 @@
             ? Number(document.activeElement.dataset.yp)
             : -1;
 
+          const prevItems = yplayItems;
           yplaySig = sig;
           yplayItems = nextItems;
 
@@ -3949,11 +4025,23 @@
               if (!isScrubbing) {
                 renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
               }
-            } else if (yplayItems.length > 0) {
-              loadYPlay(0, true);
             } else {
-              const online = getOnlineChannels();
-              if (online.length) playChannel(online[0], true, true);
+              const oldItem = prevItems.find((x) => String(x.id) === String(activeYPlayId));
+              if (oldItem && oldItem.source_type === "http") {
+                const oldIdx = prevItems.indexOf(oldItem);
+                showHudToast(`Link expired: ${String(oldItem.title || "Direct link").slice(0, 26)} — switching to next file`, 2600);
+                if (yplayItems.length > 0) {
+                  loadYPlay(oldIdx >= 0 && oldIdx < yplayItems.length ? oldIdx : 0, true);
+                } else {
+                  const online = getOnlineChannels();
+                  if (online.length) playChannel(online[0], true, true);
+                }
+              } else if (yplayItems.length > 0) {
+                loadYPlay(0, true);
+              } else {
+                const online = getOnlineChannels();
+                if (online.length) playChannel(online[0], true, true);
+              }
             }
           }
 
