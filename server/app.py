@@ -43,6 +43,7 @@ DATA_DIR = BASE_DIR / "data"
 CACHE_DIR = Path("/tmp/yplay_chunks")
 INGEST_DIR = Path("/tmp/yplay_ingest")
 SUB_CACHE_DIR = Path("/tmp/yplay_subs")
+DHT_CACHE_FILE = Path("/tmp/yplay_dht.dat")
 LIBRARY_FILE = DATA_DIR / "yplay_library.json"
 CHANNELS_FILE = DATA_DIR / "channels.json"
 DEVICES_FILE = DATA_DIR / "devices.json"
@@ -55,7 +56,7 @@ IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
 MAX_MEM_BLOCKS = 64  # 64 MiB hot RAM LRU cache
-MAX_TG_STORE_BYTES = 4000 * 1024 * 1024  # Allow up to 4 GB attempt; auto-fallback >2GB if bot API rejects
+MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB (2 GB) Telegram Bot upload limit
 MAX_CONCURRENT_PLAY_PROCS = 3
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
@@ -72,6 +73,8 @@ EXTRA_TRACKERS = ",".join([
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://open.demonii.com:1337/announce",
     "udp://tracker.dler.org:6969/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.moeking.me:6969/announce",
     "https://tracker.moeblog.cn:443/announce",
     "https://tracker.zhuqiy.com:443/announce",
     "https://tracker.pmman.tech:443/announce",
@@ -1197,7 +1200,6 @@ def purge_item_mem_cache(item_id: str):
 
 
 def seed_head_tail_cache_from_file_sync(item_id: str, src_file: Path):
-    """Pre-populates head & tail blocks into chunk cache so hot-swapped Telegram playback starts instantaneously."""
     try:
         if not src_file.exists():
             return
@@ -1566,7 +1568,7 @@ def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
 
 
 # =============================================================================
-# DIRECT LINK & TORRENT INGEST + SMART TELEGRAM AUTO-STORE
+# DIRECT LINK & TORRENT INGEST + SMART <= 2GB TELEGRAM AUTO-STORE
 # =============================================================================
 def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
     headers = {
@@ -1676,13 +1678,33 @@ def ensure_aria2_available_sync() -> tuple[bool, str]:
 
 
 def get_actual_file_bytes(p: Path) -> int:
-    """Returns actual bytes written to disk (ignoring sparse logical size)."""
     try:
         st = p.stat()
         if hasattr(st, "st_blocks") and st.st_blocks > 0:
             return min(st.st_size, st.st_blocks * 512)
         return st.st_size
     except Exception:
+        return 0
+
+
+def get_contiguous_bytes_at(path: Path, offset: int) -> int:
+    """Uses Linux SEEK_DATA/SEEK_HOLE to return exact contiguous non-sparse bytes starting at `offset`."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            file_sz = os.fstat(fd).st_size
+            if offset >= file_sz:
+                return 0
+            seek_data = getattr(os, "SEEK_DATA", 3)
+            seek_hole = getattr(os, "SEEK_HOLE", 4)
+            data_pos = os.lseek(fd, offset, seek_data)
+            if data_pos != offset:
+                return 0
+            hole_pos = os.lseek(fd, offset, seek_hole)
+            return max(0, hole_pos - offset)
+        finally:
+            os.close(fd)
+    except OSError:
         return 0
 
 
@@ -1738,7 +1760,6 @@ async def upload_and_hotswap_to_telegram(
             raise RuntimeError("Cancelled")
         now = time.time()
         raw_pct = int((current * 100) / max(1, total))
-        # Map upload phase to 50%..99% of overall storing progress
         overall_pct = min(99, 50 + (raw_pct // 2))
 
         if abs(overall_pct - last_broadcast_pct) >= 6:
@@ -1756,7 +1777,6 @@ async def upload_and_hotswap_to_telegram(
         )
         await safe_edit_message(status_msg, table_html)
 
-    # Pre-seed head/tail cache blocks before hot-swapping so Telegram playback has zero stutter
     await asyncio.to_thread(seed_head_tail_cache_from_file_sync, item_id, file_path)
 
     sent_msg = await tg_client.send_video(
@@ -1833,7 +1853,6 @@ async def run_http_ingest_worker(
                 done = int(state_ref.get("downloaded") or 0)
                 tot = int(state_ref.get("total_size") or total_size or 0)
                 dl_pct = int((done * 100) / tot) if tot > 0 else 25
-                # Download phase maps to 0%..50% of overall storing progress
                 overall_pct = min(50, dl_pct // 2)
                 if abs(overall_pct - last_bcast) >= 6:
                     last_bcast = overall_pct
@@ -1853,7 +1872,7 @@ async def run_http_ingest_worker(
                 update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                 await safe_edit_message(
                     status_msg,
-                    build_ingest_table_html(title, actual_size, "Direct Play (> 4 GB)", 100),
+                    build_ingest_table_html(title, actual_size, "Direct Play (> 2 GB)", 100),
                 )
                 cleanup_ingest_job(job_id)
                 return
@@ -1863,7 +1882,6 @@ async def run_http_ingest_worker(
                     item_id, job_id, dest_file, title, duration, width, height, chat_id, status_msg, state_ref
                 )
             except Exception as up_exc:
-                # If file > 2 GB and bot API rejects upload, switch cleanly to Direct Play without breaking stream
                 print(f"[Telegram upload fallback to Direct Play] {up_exc}")
                 update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                 await safe_edit_message(
@@ -1871,7 +1889,7 @@ async def run_http_ingest_worker(
                     build_ingest_table_html(
                         title,
                         actual_size,
-                        "Direct Play (Bot >2GB Limit)",
+                        "Direct Play Mode",
                         100,
                         "<i>Streaming directly from link without Telegram storage.</i>",
                     ),
@@ -1969,7 +1987,7 @@ async def handle_direct_link_add(msg: Message, url: str):
             build_ingest_table_html(
                 title,
                 total_size,
-                f"Added #{pos} · Direct Play",
+                f"Added #{pos} · Direct Play (> 2 GB)",
                 100,
             ),
         )
@@ -2006,43 +2024,73 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         "--file-allocation=none",
         "--seed-time=0",
         "--follow-torrent=mem",
-        "--bt-prioritize-piece=head=15M,tail=15M",
-        "--bt-stop-timeout=35",
+        "--bt-prioritize-piece=head=3M,tail=2M",
+        "--bt-stop-timeout=60",
+        "--bt-max-peers=60",
         "--max-connection-per-server=4",
+        "--bt-tracker-connect-timeout=10",
+        "--bt-tracker-timeout=10",
+        "--connect-timeout=10",
+        "--user-agent=qBittorrent/4.5.2",
+        "--peer-id-prefix=-qB4520-",
         "--enable-dht=true",
+        f"--dht-file-path={DHT_CACHE_FILE}",
         "--dht-entry-point=dht.transmissionbt.com:6881",
         "--dht-entry-point=router.bittorrent.com:6881",
         "--dht-entry-point=router.utorrent.com:6881",
         "--bt-enable-lpd=true",
         "--enable-peer-exchange=true",
+        "--bt-require-crypto=false",
+        "--bt-min-crypto-level=plain",
         f"--bt-tracker={EXTRA_TRACKERS}",
         "--summary-interval=0",
-        "--console-log-level=error",
+        "--console-log-level=notice",
         target_arg,
     ]
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
     state_ref = {"cancelled": False, "proc": proc, "completed": False}
     ingest_jobs[job_id] = state_ref
 
-    # Wait up to 38s for at least 6 MB of actual downloaded video bytes
+    output_tail: list[str] = []
+
+    async def drain_aria_logs():
+        if not proc.stdout:
+            return
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                txt = line.decode("utf-8", errors="ignore").strip()
+                if txt:
+                    output_tail.append(txt)
+                    if len(output_tail) > 12:
+                        output_tail.pop(0)
+        except Exception:
+            pass
+
+    log_task = asyncio.create_task(drain_aria_logs())
+
+    # Wait up to 55s for at least 1.5 MB of contiguous head video data
     video_path: Optional[Path] = None
     parsed_probe: Optional[dict] = None
-    deadline = time.time() + 38.0
+    deadline = time.time() + 55.0
 
     while time.time() < deadline:
         if state_ref.get("cancelled"):
+            log_task.cancel()
             cleanup_ingest_job(job_id)
             return
         cand = await asyncio.to_thread(find_largest_video_in_dir, job_dir)
         if cand and cand.exists():
-            real_bytes = await asyncio.to_thread(get_actual_file_bytes, cand)
+            head_contig = await asyncio.to_thread(get_contiguous_bytes_at, cand, 0)
             logical_sz = cand.stat().st_size
-            if real_bytes >= 6 * 1024 * 1024 or (proc.returncode is not None and real_bytes > 512 * 1024):
+            if head_contig >= int(1.5 * 1024 * 1024) or (proc.returncode is not None and head_contig > 256 * 1024):
                 raw_p = await asyncio.to_thread(run_ffprobe_target_sync, str(cand))
                 parsed = parse_ffprobe_data(raw_p, logical_sz, cand.name) if raw_p else None
                 if parsed and parsed.get("status") == "working":
@@ -2054,14 +2102,12 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         await asyncio.sleep(2.0)
 
     if not video_path or not parsed_probe:
-        err_detail = "No active seeders or peers responded within 35s."
-        if proc.returncode is not None and proc.stderr:
-            try:
-                raw_err = (await asyncio.wait_for(proc.stderr.read(600), timeout=1.0)).decode("utf-8", errors="ignore").strip()
-                if raw_err:
-                    err_detail = truncate_text(raw_err.splitlines()[-1], 140)
-            except Exception:
-                pass
+        log_task.cancel()
+        err_detail = "No active seeders or peers responded within 55s."
+        for ln in reversed(output_tail):
+            if "error" in ln.lower() or "exception" in ln.lower() or "aborted" in ln.lower():
+                err_detail = truncate_text(ln, 150)
+                break
         cleanup_ingest_job(job_id)
         await safe_edit_message(
             status_msg,
@@ -2104,7 +2150,7 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         build_ingest_table_html(
             title,
             total_size,
-            f"Added #{pos} · {'Downloading' if should_store else 'Direct Play'}",
+            f"Added #{pos} · {'Downloading' if should_store else 'Direct Play (> 2 GB)'}",
             2 if should_store else 100,
         ),
     )
@@ -2130,12 +2176,13 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
                             build_ingest_table_html(
                                 title,
                                 tot_b,
-                                "Downloading Torrent" if should_store else "Buffering Torrent",
+                                "Downloading Torrent" if should_store else "Direct Play (> 2 GB)",
                                 overall_pct if should_store else dl_pct,
                             ),
                         )
 
                 await proc.wait()
+                log_task.cancel()
                 state_ref["completed"] = True
                 if state_ref.get("cancelled") or not video_path.exists():
                     return
@@ -2163,13 +2210,13 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
                         update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                         await safe_edit_message(
                             status_msg,
-                            build_ingest_table_html(title, final_sz, "Direct Play (Bot >2GB Limit)", 100),
+                            build_ingest_table_html(title, final_sz, "Direct Play Mode", 100),
                         )
                 else:
                     update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
                     await safe_edit_message(
                         status_msg,
-                        build_ingest_table_html(title, final_sz, "Direct Play (> 4 GB)", 100),
+                        build_ingest_table_html(title, final_sz, "Direct Play (> 2 GB)", 100),
                     )
         except asyncio.CancelledError:
             cleanup_ingest_job(job_id)
@@ -3130,7 +3177,7 @@ async def yplay_stream(item_ref: str, request: Request):
     source_type = item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Local Growing/Downloaded File Stream (Torrents)
+    # 1. Local Growing/Downloaded File Stream (Torrents with Linux SEEK_DATA/SEEK_HOLE awareness)
     if source_type == "torrent":
         local_p = Path(str(item.get("local_file") or ""))
         if not local_p.exists():
@@ -3173,9 +3220,9 @@ async def yplay_stream(item_ref: str, request: Request):
                     break
                 if not local_p.exists():
                     break
-                avail = await asyncio.to_thread(get_actual_file_bytes, local_p)
-                if pos < avail:
-                    to_read = min(262144, avail - pos, end_byte - pos + 1)
+                contig = await asyncio.to_thread(get_contiguous_bytes_at, local_p, pos)
+                if contig > 0:
+                    to_read = min(262144, contig, end_byte - pos + 1)
                     data = await asyncio.to_thread(_read_file_slice, local_p, pos, to_read)
                     if data:
                         yield data
@@ -3185,7 +3232,7 @@ async def yplay_stream(item_ref: str, request: Request):
                 if job_state and job_state.get("completed"):
                     break
                 wait_ticks += 1
-                if wait_ticks > 120:
+                if wait_ticks > 160:
                     break
                 await asyncio.sleep(0.25)
 
@@ -3226,7 +3273,6 @@ async def yplay_stream(item_ref: str, request: Request):
 
         async def http_proxy_gen():
             pos = start_byte
-            # Serve any cached 1MB RAM blocks first
             while total_size > 0 and pos <= end_byte:
                 b_idx = pos // CHUNK_SIZE
                 hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
@@ -3464,7 +3510,6 @@ async def yplay_play_stream(
         h = int(q_clean)
         rate = "1600k" if h == 720 else ("850k" if h == 480 else "480k")
         buf = "3200k" if h == 720 else ("1700k" if h == 480 else "960k")
-        # Force 16-pixel aligned width & yuv420p so Android TV hardware decoders never show stride stripes
         cmd.extend([
             "-vf", f"scale=trunc(oh*a/16)*16:{h},format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
