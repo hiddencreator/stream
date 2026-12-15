@@ -43,7 +43,6 @@ DATA_DIR = BASE_DIR / "data"
 CACHE_DIR = Path("/tmp/yplay_chunks")
 INGEST_DIR = Path("/tmp/yplay_ingest")
 SUB_CACHE_DIR = Path("/tmp/yplay_subs")
-DHT_CACHE_FILE = Path("/tmp/yplay_dht.dat")
 LIBRARY_FILE = DATA_DIR / "yplay_library.json"
 CHANNELS_FILE = DATA_DIR / "channels.json"
 DEVICES_FILE = DATA_DIR / "devices.json"
@@ -66,6 +65,7 @@ NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
 REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
+EXPIRED_HTTP_CODES = {401, 403, 404, 405, 410, 416, 451}
 
 EXTRA_TRACKERS = ",".join([
     "udp://tracker.opentrackr.org:1337/announce",
@@ -959,22 +959,8 @@ async def mark_channel_status(num: int, new_status: str, notify: bool = True, fr
             await notify_owner(f"✅ <b>Channel Recovered & Restored</b>\n<pre>{html.escape(table)}</pre>")
 
 
-async def zero_idle_channel_recovery_loop():
-    """Runs zero checks when 0 devices are online OR 0 channels are offline."""
-    while True:
-        await asyncio.sleep(30)
-        try:
-            if SYSTEM_STOPPED:
-                continue
-            if count_online_devices() == 0:
-                continue
-            await live_check_channels(manual_refresh=False)
-        except Exception as exc:
-            print(f"[Recovery monitor error] {exc}")
-
-
 # =============================================================================
-# /YPlay — MULTI-SOURCE (TELEGRAM, DIRECT LINK, MAGNET, .TORRENT) & AUTO-STORE
+# /YPlay — MULTI-SOURCE, EXPIRATION AUTO-KICKOUT & SMART <= 2GB AUTO-STORE
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1277,6 +1263,123 @@ def prune_cache_sync():
             total -= sz
         except Exception:
             pass
+
+
+# =============================================================================
+# DIRECT LINK EXPIRATION DETECTOR & INSTANT KICKOUT + BOT ALERT
+# =============================================================================
+def check_http_link_alive_sync(url: str) -> bool:
+    """Returns False ONLY when the HTTP link is confirmed expired/dead (401/403/404/410 or HTML error page)."""
+    if not url:
+        return False
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Range": "bytes=0-1023",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            code = getattr(resp, "status", 200)
+            if code in EXPIRED_HTTP_CODES or code >= 500:
+                return False
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                return False
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code in EXPIRED_HTTP_CODES or e.code >= 500:
+            return False
+        return True
+    except Exception:
+        # Ignore transient connection timeouts so brief network blips don't falsely delete valid links
+        return True
+
+
+async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
+    """Completely removes an expired Direct Play link from YPlay, cleans caches, notifies clients & alerts Telegram bot."""
+    items = get_library_items()
+    target_idx = -1
+    target_row: Optional[dict] = None
+    kept = []
+
+    for idx, row in enumerate(items, start=1):
+        if str(row.get("id")) == str(item_id):
+            target_idx = idx
+            target_row = row
+        else:
+            kept.append(row)
+
+    if not target_row:
+        return False
+
+    write_json(LIBRARY_FILE, kept)
+    remove_item_from_all_device_progress([item_id])
+    msg_cache.pop(item_id, None)
+    purge_item_mem_cache(item_id)
+    if item_id.startswith("ing_"):
+        cleanup_ingest_job(item_id.replace("ing_", "", 1))
+    await asyncio.to_thread(delete_item_cache_sync, item_id)
+
+    title = str(target_row.get("title") or "Direct Link")
+    broadcast_event(
+        "library",
+        {
+            "removed_ids": [item_id],
+            "expired_ids": [item_id],
+            "expired_title": title,
+        },
+    )
+
+    if notify:
+        table = (
+            "No.  File Title               Status\n"
+            "--------------------------------------\n"
+            f"{str(target_idx).ljust(4)} {truncate_text(title, 23).ljust(24)} 🔴 Expired"
+        )
+        await notify_owner(
+            f"⚠️ <b>Direct Link Expired & Removed</b>\n"
+            f"<pre>{html.escape(table)}</pre>\n"
+            f"<i>Kicked out from YPlay automatically.</i>"
+        )
+    return True
+
+
+async def check_expired_http_items(manual_refresh: bool = False):
+    items = get_library_items()
+    http_items = [
+        row for row in items
+        if row.get("source_type") == "http"
+        and row.get("source_url")
+        and (manual_refresh or row.get("ingest_state") != "storing")
+    ]
+    if not http_items:
+        return
+
+    results = await asyncio.gather(
+        *(asyncio.to_thread(check_http_link_alive_sync, str(row.get("source_url") or "")) for row in http_items),
+        return_exceptions=True,
+    )
+    for row, alive in zip(http_items, results):
+        if alive is False:
+            await kickout_expired_yplay_item(str(row["id"]), notify=True)
+
+
+async def zero_idle_recovery_loop():
+    """Runs zero checks when 0 devices are online OR nothing needs monitoring."""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            if SYSTEM_STOPPED:
+                continue
+            if count_online_devices() == 0:
+                continue
+            await live_check_channels(manual_refresh=False)
+            await check_expired_http_items(manual_refresh=False)
+        except Exception as exc:
+            print(f"[Recovery monitor error] {exc}")
 
 
 def run_ffprobe_target_sync(target: str) -> Optional[dict]:
@@ -1688,7 +1791,6 @@ def get_actual_file_bytes(p: Path) -> int:
 
 
 def get_contiguous_bytes_at(path: Path, offset: int) -> int:
-    """Uses Linux SEEK_DATA/SEEK_HOLE to return exact contiguous non-sparse bytes starting at `offset`."""
     try:
         fd = os.open(str(path), os.O_RDONLY)
         try:
@@ -1897,6 +1999,20 @@ async def run_http_ingest_worker(
                 cleanup_ingest_job(job_id)
     except asyncio.CancelledError:
         cleanup_ingest_job(job_id)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code in EXPIRED_HTTP_CODES:
+            await kickout_expired_yplay_item(item_id, notify=False)
+            await safe_edit_message(
+                status_msg,
+                build_ingest_table_html(title, total_size, "🔴 Link Expired & Removed", 0),
+            )
+        else:
+            update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
+            await safe_edit_message(
+                status_msg,
+                build_ingest_table_html(title, total_size, "Direct Play Mode", 100),
+            )
+        cleanup_ingest_job(job_id)
     except Exception as exc:
         print(f"[HTTP Ingest error] {exc}")
         update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
@@ -1995,7 +2111,7 @@ async def handle_direct_link_add(msg: Message, url: str):
 
 async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: Optional[Path] = None):
     status_msg = await msg.reply_text(
-        "🔍 <b>Connecting to torrent peers...</b>",
+        "🔍 <b>Connecting to torrent peers & DHT...</b>",
         parse_mode=enums.ParseMode.HTML,
     )
     has_aria2, aria_err = await asyncio.to_thread(ensure_aria2_available_sync)
@@ -2025,8 +2141,8 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         "--seed-time=0",
         "--follow-torrent=mem",
         "--bt-prioritize-piece=head=3M,tail=2M",
-        "--bt-stop-timeout=60",
-        "--bt-max-peers=60",
+        "--bt-stop-timeout=75",
+        "--bt-max-peers=80",
         "--max-connection-per-server=4",
         "--bt-tracker-connect-timeout=10",
         "--bt-tracker-timeout=10",
@@ -2034,7 +2150,6 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         "--user-agent=qBittorrent/4.5.2",
         "--peer-id-prefix=-qB4520-",
         "--enable-dht=true",
-        f"--dht-file-path={DHT_CACHE_FILE}",
         "--dht-entry-point=dht.transmissionbt.com:6881",
         "--dht-entry-point=router.bittorrent.com:6881",
         "--dht-entry-point=router.utorrent.com:6881",
@@ -2043,8 +2158,8 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         "--bt-require-crypto=false",
         "--bt-min-crypto-level=plain",
         f"--bt-tracker={EXTRA_TRACKERS}",
-        "--summary-interval=0",
-        "--console-log-level=notice",
+        "--summary-interval=2",
+        "--console-log-level=warn",
         target_arg,
     ]
 
@@ -2053,7 +2168,7 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
-    state_ref = {"cancelled": False, "proc": proc, "completed": False}
+    state_ref = {"cancelled": False, "proc": proc, "completed": False, "last_summary": ""}
     ingest_jobs[job_id] = state_ref
 
     output_tail: list[str] = []
@@ -2067,19 +2182,24 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
                 if not line:
                     break
                 txt = line.decode("utf-8", errors="ignore").strip()
-                if txt:
+                if not txt:
+                    continue
+                if txt.startswith("[#"):
+                    state_ref["last_summary"] = txt
+                elif "DHTRoutingTableDeserializer" not in txt:
                     output_tail.append(txt)
-                    if len(output_tail) > 12:
+                    if len(output_tail) > 10:
                         output_tail.pop(0)
         except Exception:
             pass
 
     log_task = asyncio.create_task(drain_aria_logs())
 
-    # Wait up to 55s for at least 1.5 MB of contiguous head video data
+    # Wait up to 65s for at least 512 KB of contiguous head video data so ffprobe verifies fast
     video_path: Optional[Path] = None
     parsed_probe: Optional[dict] = None
-    deadline = time.time() + 55.0
+    deadline = time.time() + 65.0
+    last_status_edit = time.time()
 
     while time.time() < deadline:
         if state_ref.get("cancelled"):
@@ -2090,22 +2210,34 @@ async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: O
         if cand and cand.exists():
             head_contig = await asyncio.to_thread(get_contiguous_bytes_at, cand, 0)
             logical_sz = cand.stat().st_size
-            if head_contig >= int(1.5 * 1024 * 1024) or (proc.returncode is not None and head_contig > 256 * 1024):
+            if head_contig >= 512 * 1024 or (proc.returncode is not None and head_contig > 128 * 1024):
                 raw_p = await asyncio.to_thread(run_ffprobe_target_sync, str(cand))
                 parsed = parse_ffprobe_data(raw_p, logical_sz, cand.name) if raw_p else None
                 if parsed and parsed.get("status") == "working":
                     video_path = cand
                     parsed_probe = parsed
                     break
+
         if proc.returncode is not None:
             break
+
+        if time.time() - last_status_edit >= 7.0:
+            last_status_edit = time.time()
+            summary = state_ref.get("last_summary", "")
+            m_cn = re.search(r"CN:(\d+)", summary)
+            m_dl = re.search(r"DL:([^\s\]]+)", summary)
+            peers_txt = f"Peers: {m_cn.group(1)} · Speed: {m_dl.group(1)}" if (m_cn and m_dl) else "Searching swarm & trackers..."
+            await safe_edit_message(
+                status_msg,
+                f"🔍 <b>Connecting to torrent peers...</b>\n<code>{html.escape(peers_txt)}</code>",
+            )
         await asyncio.sleep(2.0)
 
     if not video_path or not parsed_probe:
         log_task.cancel()
-        err_detail = "No active seeders or peers responded within 55s."
+        err_detail = "0 active seeders responded within 65s (dead torrent or blocked peer ports)."
         for ln in reversed(output_tail):
-            if "error" in ln.lower() or "exception" in ln.lower() or "aborted" in ln.lower():
+            if any(w in ln.lower() for w in ("error", "exception", "aborted", "invalid", "failed")):
                 err_detail = truncate_text(ln, 150)
                 break
         cleanup_ingest_job(job_id)
@@ -2850,8 +2982,9 @@ async def on_callback(_, cq: CallbackQuery):
 
         # --- /YPlay Callbacks ---
         if data == "yp:refresh":
-            await cq.answer("Refreshing YPlay...")
+            await cq.answer("Checking links & refreshing YPlay...")
             bot_dialog_state.pop(uid, None)
+            await check_expired_http_items(manual_refresh=True)
             txt, kb = build_yplay_dashboard()
             await safe_edit_message(cq.message, txt, kb)
             return
@@ -2945,7 +3078,7 @@ async def startup():
     items = get_library_items()
     if items:
         trigger_prewarm(items[0])
-    asyncio.create_task(zero_idle_channel_recovery_loop())
+    asyncio.create_task(zero_idle_recovery_loop())
 
 
 @app.on_event("shutdown")
@@ -3114,6 +3247,20 @@ async def yplay_library(device_id: str = ""):
     return {"stopped": SYSTEM_STOPPED, "count": len(enriched), "items": enriched}
 
 
+@app.post("/api/yplay/report_expired/{item_ref}")
+async def api_yplay_report_expired(item_ref: str):
+    _, item = find_yplay_item(item_ref)
+    if not item:
+        return {"ok": True, "expired": True}
+    if item.get("source_type") != "http":
+        return {"ok": False, "expired": False}
+    alive = await asyncio.to_thread(check_http_link_alive_sync, str(item.get("source_url") or ""))
+    if not alive:
+        await kickout_expired_yplay_item(str(item["id"]), notify=True)
+        return {"ok": True, "expired": True}
+    return {"ok": True, "expired": False}
+
+
 @app.post("/api/yplay/progress")
 async def yplay_save_progress(request: Request):
     try:
@@ -3177,7 +3324,7 @@ async def yplay_stream(item_ref: str, request: Request):
     source_type = item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Local Growing/Downloaded File Stream (Torrents with Linux SEEK_DATA/SEEK_HOLE awareness)
+    # 1. Local Growing/Downloaded File Stream (Torrents)
     if source_type == "torrent":
         local_p = Path(str(item.get("local_file") or ""))
         if not local_p.exists():
@@ -3238,7 +3385,7 @@ async def yplay_stream(item_ref: str, request: Request):
 
         return StreamingResponse(local_file_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream (With 1MB Hot RAM LRU Cache)
+    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream (Auto-kickout if expired)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -3269,6 +3416,10 @@ async def yplay_stream(item_ref: str, request: Request):
                 status_code = 206
 
         if request.method == "HEAD":
+            alive = await asyncio.to_thread(check_http_link_alive_sync, src_url)
+            if not alive:
+                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
+                raise HTTPException(status_code=410, detail="Direct link expired")
             return Response(status_code=status_code, headers=headers)
 
         async def http_proxy_gen():
@@ -3297,17 +3448,26 @@ async def yplay_stream(item_ref: str, request: Request):
                 req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
             q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
             loop = asyncio.get_running_loop()
+            expired_flag = {"expired": False}
 
             def _pump():
                 try:
                     req = urllib.request.Request(src_url, headers=req_headers)
                     with urllib.request.urlopen(req, timeout=20) as resp:
+                        code = getattr(resp, "status", 200)
+                        ctype = str(resp.headers.get("Content-Type") or "").lower()
+                        if code in EXPIRED_HTTP_CODES or "text/html" in ctype or "application/json" in ctype:
+                            expired_flag["expired"] = True
+                            return
                         while True:
                             chunk = resp.read(131072)
                             if not chunk:
                                 break
                             fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
                             fut.result(timeout=15)
+                except urllib.error.HTTPError as e:
+                    if e.code in EXPIRED_HTTP_CODES:
+                        expired_flag["expired"] = True
                 except Exception:
                     pass
                 finally:
@@ -3334,6 +3494,9 @@ async def yplay_stream(item_ref: str, request: Request):
                         put_cached_block(item_id, blk_idx, bytes(blk_buf[:CHUNK_SIZE]), write_disk=False)
                         del blk_buf[:CHUNK_SIZE]
                         blk_idx += 1
+
+            if expired_flag["expired"]:
+                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
