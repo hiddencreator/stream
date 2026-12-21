@@ -1,11 +1,13 @@
 import asyncio
 from collections import OrderedDict
+import concurrent.futures
 import html
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -66,20 +68,6 @@ REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
 EXPIRED_HTTP_CODES = {401, 403, 404, 405, 410, 416, 451}
-
-EXTRA_TRACKERS = ",".join([
-    "udp://tracker.opentrackr.org:1337/announce",
-    "udp://open.stealth.si:80/announce",
-    "udp://tracker.torrent.eu.org:451/announce",
-    "udp://open.demonii.com:1337/announce",
-    "udp://tracker.dler.org:6969/announce",
-    "udp://exodus.desync.com:6969/announce",
-    "udp://tracker.moeking.me:6969/announce",
-    "https://tracker.moeblog.cn:443/announce",
-    "https://tracker.zhuqiy.com:443/announce",
-    "https://tracker.pmman.tech:443/announce",
-    "http://tracker.opentrackr.org:1337/announce",
-])
 
 LANG_NAMES = {
     "tam": "Tamil", "ta": "Tamil", "tamil": "Tamil",
@@ -202,10 +190,7 @@ def init_stores():
                 x["ingest_state"] = "direct"
                 x["ingest_progress"] = 0
                 clean_lib.append(x)
-            elif stype == "torrent" and x.get("local_file") and Path(x["local_file"]).exists():
-                x["ingest_state"] = "direct"
-                x["ingest_progress"] = 0
-                clean_lib.append(x)
+            # Any orphaned legacy torrent entries are cleanly removed on startup
         if len(clean_lib) != len(lib):
             write_json(LIBRARY_FILE, clean_lib)
 
@@ -395,6 +380,16 @@ def truncate_text(text: str, max_len: int) -> str:
     if len(s) <= max_len:
         return s
     return s[: max_len - 2].rstrip() + ".."
+
+
+def sanitize_filename_for_disk(name: str) -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    base = re.sub(r"[^a-zA-Z0-9._() -]", "_", base)
+    stem, ext = os.path.splitext(base)
+    if ext.lower() not in VIDEO_EXTS:
+        ext = ".mp4"
+    stem = (stem.strip(" .") or f"Movie_{int(time.time())}")[:110]
+    return f"{stem}{ext}"
 
 
 def render_progress_bar(pct: int, width: int = 12) -> str:
@@ -960,7 +955,7 @@ async def mark_channel_status(num: int, new_status: str, notify: bool = True, fr
 
 
 # =============================================================================
-# /YPlay — MULTI-SOURCE, EXPIRATION AUTO-KICKOUT & SMART <= 2GB AUTO-STORE
+# /YPlay — TELEGRAM FILES & DIRECT HTTP/HTTPS LINKS (NO TORRENT/MAGNET)
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1039,14 +1034,6 @@ def is_video_msg(msg: Message) -> bool:
         if mime.startswith("video/") or name.endswith(VIDEO_EXTS):
             return True
     return False
-
-
-def is_torrent_doc(msg: Message) -> bool:
-    if not msg.document:
-        return False
-    mime = (msg.document.mime_type or "").lower()
-    name = (msg.document.file_name or "").lower()
-    return name.endswith(".torrent") or "bittorrent" in mime
 
 
 def get_media_info(msg: Message) -> Optional[dict]:
@@ -1241,6 +1228,15 @@ def cleanup_orphan_tmps_sync():
             tmp.unlink()
         except Exception:
             pass
+    # Clean any stale temp ingest folders left behind by previous restarts or removed torrent code
+    for entry in INGEST_DIR.iterdir():
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def get_cache_stats_sync() -> tuple[int, int]:
@@ -1268,38 +1264,50 @@ def prune_cache_sync():
 # =============================================================================
 # DIRECT LINK EXPIRATION DETECTOR & INSTANT KICKOUT + BOT ALERT
 # =============================================================================
+def _safe_close(obj):
+    try:
+        obj.close()
+    except Exception:
+        pass
+
+
+def _open_http_upstream_sync(url: str, req_headers: dict):
+    try:
+        req = urllib.request.Request(url, headers=req_headers)
+        resp = urllib.request.urlopen(req, timeout=20)
+        code = getattr(resp, "status", 200)
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        if code in EXPIRED_HTTP_CODES or code >= 500 or "text/html" in ctype or "application/json" in ctype:
+            _safe_close(resp)
+            return "expired", None
+        return "ok", resp
+    except urllib.error.HTTPError as e:
+        if e.code in EXPIRED_HTTP_CODES or e.code >= 500:
+            return "expired", None
+        return "error", None
+    except Exception:
+        return "error", None
+
+
 def check_http_link_alive_sync(url: str) -> bool:
-    """Returns False ONLY when the HTTP link is confirmed expired/dead (401/403/404/410 or HTML error page)."""
+    """Returns False ONLY when the HTTP link is confirmed expired/dead (401/403/404/410/5xx or HTML error page)."""
     if not url:
         return False
-    req = urllib.request.Request(
+    status, resp = _open_http_upstream_sync(
         url,
-        headers={
+        {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
             "Accept": "*/*",
             "Range": "bytes=0-1023",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            code = getattr(resp, "status", 200)
-            if code in EXPIRED_HTTP_CODES or code >= 500:
-                return False
-            ctype = str(resp.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype or "application/json" in ctype:
-                return False
-            return True
-    except urllib.error.HTTPError as e:
-        if e.code in EXPIRED_HTTP_CODES or e.code >= 500:
-            return False
-        return True
-    except Exception:
-        # Ignore transient connection timeouts so brief network blips don't falsely delete valid links
-        return True
+    if resp is not None:
+        _safe_close(resp)
+    return status != "expired"
 
 
 async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
-    """Completely removes an expired Direct Play link from YPlay, cleans caches, notifies clients & alerts Telegram bot."""
+    """Atomically removes an expired Direct Play link from YPlay, clears caches, broadcasts SSE & sends Telegram alert."""
     items = get_library_items()
     target_idx = -1
     target_row: Optional[dict] = None
@@ -1319,6 +1327,9 @@ async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
     remove_item_from_all_device_progress([item_id])
     msg_cache.pop(item_id, None)
     purge_item_mem_cache(item_id)
+    t = prewarm_tasks.pop(item_id, None)
+    if t and not t.done():
+        t.cancel()
     if item_id.startswith("ing_"):
         cleanup_ingest_job(item_id.replace("ing_", "", 1))
     await asyncio.to_thread(delete_item_cache_sync, item_id)
@@ -1671,7 +1682,7 @@ def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
 
 
 # =============================================================================
-# DIRECT LINK & TORRENT INGEST + SMART <= 2GB TELEGRAM AUTO-STORE
+# DIRECT HTTP/HTTPS LINK INGEST + SMART <= 2GB TELEGRAM AUTO-STORE
 # =============================================================================
 def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
     headers = {
@@ -1757,83 +1768,16 @@ def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
             state_ref["downloaded"] = done
 
 
-def ensure_aria2_available_sync() -> tuple[bool, str]:
-    if shutil.which("aria2c"):
-        return True, ""
-    try:
-        subprocess.run(
-            ["sudo", "-n", "apt-get", "update", "-qq"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=25,
-        )
-        subprocess.run(
-            ["sudo", "-n", "apt-get", "install", "-y", "-qq", "aria2"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=45,
-        )
-    except Exception:
-        pass
-    if shutil.which("aria2c"):
-        return True, ""
-    return False, "aria2c torrent engine is not installed on the Azure VM. Run: sudo apt install -y aria2"
-
-
-def get_actual_file_bytes(p: Path) -> int:
-    try:
-        st = p.stat()
-        if hasattr(st, "st_blocks") and st.st_blocks > 0:
-            return min(st.st_size, st.st_blocks * 512)
-        return st.st_size
-    except Exception:
-        return 0
-
-
-def get_contiguous_bytes_at(path: Path, offset: int) -> int:
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-        try:
-            file_sz = os.fstat(fd).st_size
-            if offset >= file_sz:
-                return 0
-            seek_data = getattr(os, "SEEK_DATA", 3)
-            seek_hole = getattr(os, "SEEK_HOLE", 4)
-            data_pos = os.lseek(fd, offset, seek_data)
-            if data_pos != offset:
-                return 0
-            hole_pos = os.lseek(fd, offset, seek_hole)
-            return max(0, hole_pos - offset)
-        finally:
-            os.close(fd)
-    except OSError:
-        return 0
-
-
-def find_largest_video_in_dir(folder: Path) -> Optional[Path]:
-    best_p: Optional[Path] = None
-    best_sz = -1
-    for p in folder.rglob("*"):
-        if p.is_file() and p.suffix.lower() in VIDEO_EXTS:
-            sz = p.stat().st_size
-            if sz > best_sz:
-                best_sz = sz
-                best_p = p
-    return best_p
-
-
 def cleanup_ingest_job(job_id: str):
     job = ingest_jobs.pop(job_id, None)
     if job:
         job["cancelled"] = True
-        proc = job.get("proc")
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
         task = job.get("task")
-        if task and not task.done():
+        try:
+            cur = asyncio.current_task()
+        except RuntimeError:
+            cur = None
+        if task and not task.done() and task is not cur:
             task.cancel()
     job_dir = INGEST_DIR / job_id
     if job_dir.exists():
@@ -1904,7 +1848,6 @@ async def upload_and_hotswap_to_telegram(
             row["message_id"] = sent_msg.id
             row["file_size"] = total_sz or row.get("file_size") or 0
             row.pop("source_url", None)
-            row.pop("local_file", None)
             swapped_pos = idx
             break
 
@@ -1938,7 +1881,7 @@ async def run_http_ingest_worker(
 ):
     job_dir = INGEST_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
-    dest_file = job_dir / title
+    dest_file = job_dir / sanitize_filename_for_disk(title)
     try:
         async with ingest_sem:
             if state_ref.get("cancelled"):
@@ -2067,7 +2010,7 @@ async def handle_direct_link_add(msg: Message, url: str):
         "added_at": int(time.time()),
     }
 
-    _, pos, saved_item = save_media_to_queue(item)
+    _, pos, _ = save_media_to_queue(item)
 
     if should_store:
         state_ref = {"cancelled": False, "downloaded": 0, "total_size": total_size}
@@ -2107,255 +2050,6 @@ async def handle_direct_link_add(msg: Message, url: str):
                 100,
             ),
         )
-
-
-async def handle_torrent_add(msg: Message, magnet_uri: str = "", torrent_file: Optional[Path] = None):
-    status_msg = await msg.reply_text(
-        "🔍 <b>Connecting to torrent peers & DHT...</b>",
-        parse_mode=enums.ParseMode.HTML,
-    )
-    has_aria2, aria_err = await asyncio.to_thread(ensure_aria2_available_sync)
-    if not has_aria2:
-        if torrent_file and torrent_file.exists():
-            torrent_file.unlink(missing_ok=True)
-        await safe_edit_message(
-            status_msg,
-            f"❌ <b>Torrent Rejected</b>\n{html.escape(aria_err)}\n<i>Not added to YPlay.</i>",
-        )
-        return
-
-    job_id = uuid.uuid4().hex[:10]
-    job_dir = INGEST_DIR / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-
-    target_arg = magnet_uri
-    if torrent_file and torrent_file.exists():
-        local_tor = job_dir / "source.torrent"
-        shutil.move(str(torrent_file), str(local_tor))
-        target_arg = str(local_tor)
-
-    cmd = [
-        "aria2c",
-        "--dir", str(job_dir),
-        "--file-allocation=none",
-        "--seed-time=0",
-        "--follow-torrent=mem",
-        "--bt-prioritize-piece=head=3M,tail=2M",
-        "--bt-stop-timeout=75",
-        "--bt-max-peers=80",
-        "--max-connection-per-server=4",
-        "--bt-tracker-connect-timeout=10",
-        "--bt-tracker-timeout=10",
-        "--connect-timeout=10",
-        "--user-agent=qBittorrent/4.5.2",
-        "--peer-id-prefix=-qB4520-",
-        "--enable-dht=true",
-        "--dht-entry-point=dht.transmissionbt.com:6881",
-        "--dht-entry-point=router.bittorrent.com:6881",
-        "--dht-entry-point=router.utorrent.com:6881",
-        "--bt-enable-lpd=true",
-        "--enable-peer-exchange=true",
-        "--bt-require-crypto=false",
-        "--bt-min-crypto-level=plain",
-        f"--bt-tracker={EXTRA_TRACKERS}",
-        "--summary-interval=2",
-        "--console-log-level=warn",
-        target_arg,
-    ]
-
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    state_ref = {"cancelled": False, "proc": proc, "completed": False, "last_summary": ""}
-    ingest_jobs[job_id] = state_ref
-
-    output_tail: list[str] = []
-
-    async def drain_aria_logs():
-        if not proc.stdout:
-            return
-        try:
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
-                    break
-                txt = line.decode("utf-8", errors="ignore").strip()
-                if not txt:
-                    continue
-                if txt.startswith("[#"):
-                    state_ref["last_summary"] = txt
-                elif "DHTRoutingTableDeserializer" not in txt:
-                    output_tail.append(txt)
-                    if len(output_tail) > 10:
-                        output_tail.pop(0)
-        except Exception:
-            pass
-
-    log_task = asyncio.create_task(drain_aria_logs())
-
-    # Wait up to 65s for at least 512 KB of contiguous head video data so ffprobe verifies fast
-    video_path: Optional[Path] = None
-    parsed_probe: Optional[dict] = None
-    deadline = time.time() + 65.0
-    last_status_edit = time.time()
-
-    while time.time() < deadline:
-        if state_ref.get("cancelled"):
-            log_task.cancel()
-            cleanup_ingest_job(job_id)
-            return
-        cand = await asyncio.to_thread(find_largest_video_in_dir, job_dir)
-        if cand and cand.exists():
-            head_contig = await asyncio.to_thread(get_contiguous_bytes_at, cand, 0)
-            logical_sz = cand.stat().st_size
-            if head_contig >= 512 * 1024 or (proc.returncode is not None and head_contig > 128 * 1024):
-                raw_p = await asyncio.to_thread(run_ffprobe_target_sync, str(cand))
-                parsed = parse_ffprobe_data(raw_p, logical_sz, cand.name) if raw_p else None
-                if parsed and parsed.get("status") == "working":
-                    video_path = cand
-                    parsed_probe = parsed
-                    break
-
-        if proc.returncode is not None:
-            break
-
-        if time.time() - last_status_edit >= 7.0:
-            last_status_edit = time.time()
-            summary = state_ref.get("last_summary", "")
-            m_cn = re.search(r"CN:(\d+)", summary)
-            m_dl = re.search(r"DL:([^\s\]]+)", summary)
-            peers_txt = f"Peers: {m_cn.group(1)} · Speed: {m_dl.group(1)}" if (m_cn and m_dl) else "Searching swarm & trackers..."
-            await safe_edit_message(
-                status_msg,
-                f"🔍 <b>Connecting to torrent peers...</b>\n<code>{html.escape(peers_txt)}</code>",
-            )
-        await asyncio.sleep(2.0)
-
-    if not video_path or not parsed_probe:
-        log_task.cancel()
-        err_detail = "0 active seeders responded within 65s (dead torrent or blocked peer ports)."
-        for ln in reversed(output_tail):
-            if any(w in ln.lower() for w in ("error", "exception", "aborted", "invalid", "failed")):
-                err_detail = truncate_text(ln, 150)
-                break
-        cleanup_ingest_job(job_id)
-        await safe_edit_message(
-            status_msg,
-            f"❌ <b>Torrent Rejected</b>\n{html.escape(err_detail)}\n<i>Not added to YPlay.</i>",
-        )
-        return
-
-    title = video_path.name
-    total_size = video_path.stat().st_size
-    should_store = 0 < total_size <= MAX_TG_STORE_BYTES
-    item_id = f"ing_{job_id}"
-
-    item = {
-        "id": item_id,
-        "source_type": "torrent",
-        "local_file": str(video_path),
-        "job_id": job_id,
-        "ingest_state": "storing" if should_store else "direct",
-        "ingest_progress": 2 if should_store else 0,
-        "title": title,
-        "mime_type": "video/mp4",
-        "file_size": total_size,
-        "duration": int(parsed_probe.get("duration") or 0),
-        "width": int(parsed_probe.get("width") or 0),
-        "height": int(parsed_probe.get("height") or 0),
-        "quality": detect_quality(title, int(parsed_probe.get("width") or 0), int(parsed_probe.get("height") or 0)),
-        "audio_codec": parsed_probe.get("audio_codec", ""),
-        "compat_audio": bool(parsed_probe.get("compat_audio", False)),
-        "audio_tracks": parsed_probe.get("audio_tracks", []),
-        "default_audio_idx": int(parsed_probe.get("default_audio_idx", 0)),
-        "subtitles": parsed_probe.get("subtitles", []),
-        "probed": True,
-        "status": "working",
-        "added_at": int(time.time()),
-    }
-
-    _, pos, saved_item = save_media_to_queue(item)
-    await safe_edit_message(
-        status_msg,
-        build_ingest_table_html(
-            title,
-            total_size,
-            f"Added #{pos} · {'Downloading' if should_store else 'Direct Play (> 2 GB)'}",
-            2 if should_store else 100,
-        ),
-    )
-
-    async def monitor_torrent_completion():
-        try:
-            async with ingest_sem:
-                last_bcast = -10
-                while proc.returncode is None:
-                    if state_ref.get("cancelled"):
-                        return
-                    await asyncio.sleep(3.5)
-                    if video_path.exists():
-                        real_b = await asyncio.to_thread(get_actual_file_bytes, video_path)
-                        tot_b = max(total_size, video_path.stat().st_size)
-                        dl_pct = int((real_b * 100) / max(1, tot_b))
-                        overall_pct = min(50, dl_pct // 2)
-                        if should_store and abs(overall_pct - last_bcast) >= 6:
-                            last_bcast = overall_pct
-                            update_item_ingest_progress(item_id, "storing", overall_pct, notify_clients=True)
-                        await safe_edit_message(
-                            status_msg,
-                            build_ingest_table_html(
-                                title,
-                                tot_b,
-                                "Downloading Torrent" if should_store else "Direct Play (> 2 GB)",
-                                overall_pct if should_store else dl_pct,
-                            ),
-                        )
-
-                await proc.wait()
-                log_task.cancel()
-                state_ref["completed"] = True
-                if state_ref.get("cancelled") or not video_path.exists():
-                    return
-
-                final_sz = video_path.stat().st_size
-                if final_sz <= 0:
-                    cleanup_ingest_job(job_id)
-                    return
-
-                if final_sz <= MAX_TG_STORE_BYTES:
-                    try:
-                        await upload_and_hotswap_to_telegram(
-                            item_id,
-                            job_id,
-                            video_path,
-                            title,
-                            int(parsed_probe.get("duration") or 0),
-                            int(parsed_probe.get("width") or 0),
-                            int(parsed_probe.get("height") or 0),
-                            msg.chat.id,
-                            status_msg,
-                            state_ref,
-                        )
-                    except Exception:
-                        update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
-                        await safe_edit_message(
-                            status_msg,
-                            build_ingest_table_html(title, final_sz, "Direct Play Mode", 100),
-                        )
-                else:
-                    update_item_ingest_progress(item_id, "direct", 0, notify_clients=True)
-                    await safe_edit_message(
-                        status_msg,
-                        build_ingest_table_html(title, final_sz, "Direct Play (> 2 GB)", 100),
-                    )
-        except asyncio.CancelledError:
-            cleanup_ingest_job(job_id)
-        except Exception as exc:
-            print(f"[Torrent monitor error] {exc}")
-
-    state_ref["task"] = asyncio.create_task(monitor_torrent_completion())
 
 
 # =============================================================================
@@ -2595,15 +2289,9 @@ async def on_interactive_input(_, msg: Message):
                 )
                 return
 
-            if is_torrent_doc(msg):
-                tmp_tor = INGEST_DIR / f"upload_{uuid.uuid4().hex[:8]}.torrent"
-                await tg_client.download_media(msg, file_name=str(tmp_tor))
-                asyncio.create_task(handle_torrent_add(msg, torrent_file=tmp_tor))
-                return
-
             if not is_video_msg(msg):
                 await msg.reply_text(
-                    "❌ <b>Unsupported File Format</b>\nSend a video file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>), a <code>.torrent</code> file, a Magnet link, or a Direct HTTP download link.",
+                    "❌ <b>Unsupported File Format</b>\nSend a video file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>) or a Direct HTTP/HTTPS download link.",
                     parse_mode=enums.ParseMode.HTML,
                 )
                 return
@@ -2629,17 +2317,14 @@ async def on_interactive_input(_, msg: Message):
 
         text = msg.text.strip()
 
-        # --- /YPlay -> Add via Direct Link or Magnet Link ---
+        # --- /YPlay -> Add via Direct HTTP/HTTPS Link ---
         if mode == "yp_add":
-            if text.lower().startswith("magnet:?"):
-                asyncio.create_task(handle_torrent_add(msg, magnet_uri=text))
-                return
             parsed_u = urlparse(text)
             if parsed_u.scheme in ("http", "https") and parsed_u.netloc and " " not in text:
                 asyncio.create_task(handle_direct_link_add(msg, text))
                 return
             await msg.reply_text(
-                "❌ <b>Invalid Input</b>\nSend a valid video file, <code>.torrent</code> file, <code>magnet:?</code> link, or <code>http(s)://</code> direct download link.",
+                "❌ <b>Invalid Input</b>\nSend a valid video file or an <code>http(s)://</code> direct download link.",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
@@ -2846,12 +2531,10 @@ async def on_interactive_input(_, msg: Message):
                 msg_cache.pop(rid, None)
                 purge_item_mem_cache(rid)
                 t = prewarm_tasks.pop(rid, None)
-                if t:
+                if t and not t.done():
                     t.cancel()
                 if rid.startswith("ing_"):
                     cleanup_ingest_job(rid.replace("ing_", "", 1))
-                elif row.get("job_id"):
-                    cleanup_ingest_job(str(row["job_id"]))
                 await asyncio.to_thread(delete_item_cache_sync, rid)
 
             broadcast_event("library", {"removed_ids": removed_ids})
@@ -2994,11 +2677,9 @@ async def on_callback(_, cq: CallbackQuery):
             bot_dialog_state[uid] = {"mode": "yp_add"}
             await cq.message.reply_text(
                 "<b>Add to YPlay</b>\n"
-                "Send or paste any of the following:\n"
+                "Send or paste either of the following:\n"
                 "• <b>Video file</b> (<code>.mp4</code>, <code>.mkv</code>, etc.)\n"
-                "• <b>Direct download link</b> (<code>https://...</code>)\n"
-                "• <b>Magnet link</b> (<code>magnet:?xt=...</code>)\n"
-                "• <b>.torrent file</b>",
+                "• <b>Direct download link</b> (<code>https://...</code>)",
                 parse_mode=enums.ParseMode.HTML,
             )
             return
@@ -3324,68 +3005,7 @@ async def yplay_stream(item_ref: str, request: Request):
     source_type = item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Local Growing/Downloaded File Stream (Torrents)
-    if source_type == "torrent":
-        local_p = Path(str(item.get("local_file") or ""))
-        if not local_p.exists():
-            raise HTTPException(status_code=404, detail="Torrent stream file missing")
-        total_size = max(int(item.get("file_size") or 0), local_p.stat().st_size)
-        range_header = request.headers.get("range")
-        start_byte = 0
-        end_byte = total_size - 1
-        if range_header and "=" in range_header:
-            try:
-                _, rng = range_header.strip().split("=", 1)
-                s_part, e_part = rng.split("-", 1)
-                if s_part:
-                    start_byte = max(0, int(s_part))
-                if e_part:
-                    end_byte = min(total_size - 1, int(e_part))
-            except Exception:
-                raise HTTPException(status_code=416, detail="Invalid range")
-        length = end_byte - start_byte + 1
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Type": mime,
-            "Cache-Control": "no-cache",
-            "Content-Length": str(length),
-        }
-        status_code = 200
-        if range_header:
-            headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
-            status_code = 206
-        if request.method == "HEAD":
-            return Response(status_code=status_code, headers=headers)
-
-        job_state = ingest_jobs.get(str(item.get("job_id") or ""))
-
-        async def local_file_gen():
-            pos = start_byte
-            wait_ticks = 0
-            while pos <= end_byte:
-                if SYSTEM_STOPPED or await request.is_disconnected():
-                    break
-                if not local_p.exists():
-                    break
-                contig = await asyncio.to_thread(get_contiguous_bytes_at, local_p, pos)
-                if contig > 0:
-                    to_read = min(262144, contig, end_byte - pos + 1)
-                    data = await asyncio.to_thread(_read_file_slice, local_p, pos, to_read)
-                    if data:
-                        yield data
-                        pos += len(data)
-                        wait_ticks = 0
-                        continue
-                if job_state and job_state.get("completed"):
-                    break
-                wait_ticks += 1
-                if wait_ticks > 160:
-                    break
-                await asyncio.sleep(0.25)
-
-        return StreamingResponse(local_file_gen(), status_code=status_code, headers=headers, media_type=mime)
-
-    # 2. Direct HTTP/HTTPS Link Byte-Range Proxy Stream (Auto-kickout if expired)
+    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (Single-Open Upstream + Clean Cancellation + RAM Cache)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -3403,6 +3023,58 @@ async def yplay_stream(item_ref: str, request: Request):
             except Exception:
                 raise HTTPException(status_code=416, detail="Invalid range")
 
+        if total_size > 0 and start_byte > end_byte:
+            raise HTTPException(status_code=416, detail="Invalid range bounds")
+
+        if request.method == "HEAD":
+            alive = await asyncio.to_thread(check_http_link_alive_sync, src_url)
+            if not alive:
+                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
+                raise HTTPException(status_code=410, detail="Direct link expired")
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Type": mime,
+                "Cache-Control": "no-cache",
+            }
+            status_code = 200
+            if total_size > 0 and end_byte >= start_byte:
+                headers["Content-Length"] = str(end_byte - start_byte + 1)
+                if range_header:
+                    headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
+                    status_code = 206
+            return Response(status_code=status_code, headers=headers)
+
+        cached_slices = []
+        pos = start_byte
+        while total_size > 0 and pos <= end_byte:
+            b_idx = pos // CHUNK_SIZE
+            hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
+            if hit is None:
+                break
+            MEM_BLOCK_CACHE.move_to_end((item_id, b_idx))
+            b_off = pos % CHUNK_SIZE
+            if b_off >= len(hit):
+                break
+            take = min(len(hit) - b_off, end_byte - pos + 1)
+            cached_slices.append(hit[b_off : b_off + take])
+            pos += take
+
+        upstream_resp = None
+        if not (total_size > 0 and pos > end_byte):
+            req_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "*/*",
+            }
+            if pos > 0 or end_byte >= 0:
+                req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
+            open_status, upstream_resp = await asyncio.to_thread(_open_http_upstream_sync, src_url, req_headers)
+            if open_status == "expired":
+                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
+                if not cached_slices:
+                    raise HTTPException(status_code=410, detail="Direct link expired")
+            elif open_status == "error" and not cached_slices:
+                raise HTTPException(status_code=502, detail="Upstream direct link unreachable")
+
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Type": mime,
@@ -3415,92 +3087,101 @@ async def yplay_stream(item_ref: str, request: Request):
                 headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
                 status_code = 206
 
-        if request.method == "HEAD":
-            alive = await asyncio.to_thread(check_http_link_alive_sync, src_url)
-            if not alive:
-                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
-                raise HTTPException(status_code=410, detail="Direct link expired")
-            return Response(status_code=status_code, headers=headers)
+        if upstream_resp is not None and pos > 0 and getattr(upstream_resp, "status", 200) == 200 and not cached_slices:
+            status_code = 200
+            headers.pop("Content-Range", None)
+            cl = str(upstream_resp.headers.get("Content-Length") or "")
+            if cl.isdigit():
+                headers["Content-Length"] = cl
+            else:
+                headers.pop("Content-Length", None)
 
         async def http_proxy_gen():
-            pos = start_byte
-            while total_size > 0 and pos <= end_byte:
-                b_idx = pos // CHUNK_SIZE
-                hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
-                if hit is None:
-                    break
-                MEM_BLOCK_CACHE.move_to_end((item_id, b_idx))
-                b_off = pos % CHUNK_SIZE
-                if b_off >= len(hit):
-                    break
-                take = min(len(hit) - b_off, end_byte - pos + 1)
-                yield hit[b_off : b_off + take]
-                pos += take
+            for slc in cached_slices:
+                if SYSTEM_STOPPED or await request.is_disconnected():
+                    if upstream_resp is not None:
+                        await asyncio.to_thread(_safe_close, upstream_resp)
+                    return
+                yield slc
 
-            if total_size > 0 and pos > end_byte:
+            if upstream_resp is None:
                 return
 
-            req_headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-                "Accept": "*/*",
-            }
-            if pos > 0 or end_byte >= 0:
-                req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
             q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+            stop_ev = threading.Event()
             loop = asyncio.get_running_loop()
-            expired_flag = {"expired": False}
 
             def _pump():
                 try:
-                    req = urllib.request.Request(src_url, headers=req_headers)
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        code = getattr(resp, "status", 200)
-                        ctype = str(resp.headers.get("Content-Type") or "").lower()
-                        if code in EXPIRED_HTTP_CODES or "text/html" in ctype or "application/json" in ctype:
-                            expired_flag["expired"] = True
-                            return
-                        while True:
-                            chunk = resp.read(131072)
-                            if not chunk:
+                    while not stop_ev.is_set():
+                        chunk = upstream_resp.read(131072)
+                        if not chunk or stop_ev.is_set():
+                            break
+                        fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
+                        while not fut.done():
+                            if stop_ev.is_set():
+                                try:
+                                    loop.call_soon_threadsafe(fut.cancel)
+                                except Exception:
+                                    pass
+                                return
+                            try:
+                                fut.result(timeout=0.5)
                                 break
-                            fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
-                            fut.result(timeout=15)
-                except urllib.error.HTTPError as e:
-                    if e.code in EXPIRED_HTTP_CODES:
-                        expired_flag["expired"] = True
+                            except concurrent.futures.TimeoutError:
+                                continue
+                            except Exception:
+                                return
                 except Exception:
                     pass
                 finally:
+                    _safe_close(upstream_resp)
+
+                    def _push_eof():
+                        if q.full():
+                            try:
+                                q.get_nowait()
+                            except Exception:
+                                pass
+                        try:
+                            q.put_nowait(None)
+                        except Exception:
+                            pass
+
                     try:
-                        asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=5)
+                        loop.call_soon_threadsafe(_push_eof)
                     except Exception:
                         pass
 
             asyncio.create_task(asyncio.to_thread(_pump))
             blk_idx = pos // CHUNK_SIZE
-            blk_off = pos % CHUNK_SIZE
-            blk_buf = bytearray() if blk_off == 0 else None
+            blk_buf = bytearray() if (pos % CHUNK_SIZE) == 0 else None
 
-            while True:
-                if SYSTEM_STOPPED or await request.is_disconnected():
-                    break
-                blk = await q.get()
-                if blk is None:
-                    break
-                yield blk
-                if blk_buf is not None:
-                    blk_buf.extend(blk)
-                    while len(blk_buf) >= CHUNK_SIZE:
-                        put_cached_block(item_id, blk_idx, bytes(blk_buf[:CHUNK_SIZE]), write_disk=False)
-                        del blk_buf[:CHUNK_SIZE]
-                        blk_idx += 1
-
-            if expired_flag["expired"]:
-                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
+            try:
+                while True:
+                    if SYSTEM_STOPPED or await request.is_disconnected():
+                        break
+                    blk = await q.get()
+                    if blk is None:
+                        break
+                    yield blk
+                    if blk_buf is not None:
+                        blk_buf.extend(blk)
+                        while len(blk_buf) >= CHUNK_SIZE:
+                            put_cached_block(item_id, blk_idx, bytes(blk_buf[:CHUNK_SIZE]), write_disk=False)
+                            del blk_buf[:CHUNK_SIZE]
+                            blk_idx += 1
+            finally:
+                stop_ev.set()
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except Exception:
+                        break
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 3. Telegram Media Stream (With 64 MB Hot RAM + Disk Block Cache)
+    # 2. Telegram Media Stream (With 64 MB Hot RAM + 1.5 GB Disk Block Cache)
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
@@ -3619,12 +3300,6 @@ async def yplay_stream(item_ref: str, request: Request):
         asyncio.create_task(asyncio.to_thread(prune_cache_sync))
 
     return StreamingResponse(continuous_gen(), status_code=status_code, headers=headers, media_type=mime)
-
-
-def _read_file_slice(path: Path, offset: int, size: int) -> bytes:
-    with open(path, "rb") as f:
-        f.seek(offset)
-        return f.read(size)
 
 
 @app.api_route("/api/yplay/play/{item_ref}", methods=["GET", "HEAD"])
