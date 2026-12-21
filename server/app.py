@@ -1,12 +1,10 @@
 import asyncio
 from collections import OrderedDict
-import concurrent.futures
 import html
 import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import threading
 import time
@@ -56,8 +54,8 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
-HTTP_READ_SIZE = 131072  # 128 KiB batch read (2 MiB buffer with maxsize=16)
-FFMPEG_READ_SIZE = 65536  # 64 KiB direct pipe read (no wait_for cancellation)
+HTTP_READ_SIZE = 131072  # 128 KiB batch read (2 MiB queue buffer)
+FFMPEG_READ_SIZE = 65536  # 64 KiB direct pipe read
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
 MAX_MEM_BLOCKS = 64  # 64 MiB hot RAM LRU cache
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB (2 GB) Telegram Bot upload limit
@@ -68,12 +66,8 @@ CACHE_PRUNE_COOLDOWN = 60.0
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
-# Remux .mkv/.ts/.avi etc. to fragmented MP4 so Android TV / mobile start smoothly
 REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
-SURROUND_HINT_RE = re.compile(
-    r"(?:^|[\s._\-\[\(])(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos|5\.1|7\.1)(?:$|[\s._\-\]\)])",
-    re.IGNORECASE,
-)
+SURROUND_HINT_RE = re.compile(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", re.IGNORECASE)
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
 EXPIRED_HTTP_CODES = {401, 403, 404, 405, 410, 416, 451}
@@ -143,7 +137,6 @@ LAST_SYSTEM_UPDATE: float = time.time()
 LAST_CACHE_PRUNE: float = 0.0
 ACTIVE_STREAMS_COUNT: int = 0
 ACTIVE_ITEM_IDS: dict[str, int] = {}
-_TUNNEL_CACHE: dict = {"url": "", "checked_at": 0.0}
 
 
 def read_json(path: Path, default):
@@ -179,7 +172,6 @@ def item_requires_remux(title: str, audio_codec: str = "", audio_channels: int =
     return bool(
         low.endswith(REMUX_NEEDED_EXTS)
         or (ac and ac not in NATIVE_AUDIO_CODECS)
-        or int(audio_channels or 0) > 2
         or bool(SURROUND_HINT_RE.search(low))
     )
 
@@ -208,22 +200,16 @@ def init_stores():
                 changed = True
                 continue
             stype = x.get("source_type", "telegram")
-            if stype in ("telegram", "http"):
-                if stype == "http" and not x.get("source_url"):
-                    changed = True
-                    continue
-                if stype == "telegram":
-                    x.setdefault("source_type", "telegram")
-                    if x.get("ingest_state") or x.get("ingest_progress"):
-                        x["ingest_state"] = ""
-                        x["ingest_progress"] = 0
-                        changed = True
-                else:
-                    x["ingest_state"] = "direct"
+            if stype == "telegram":
+                x.setdefault("source_type", "telegram")
+                if x.get("ingest_state") or x.get("ingest_progress"):
+                    x["ingest_state"] = ""
                     x["ingest_progress"] = 0
-                if item_requires_remux(x.get("title", ""), x.get("audio_codec", ""), int(x.get("audio_channels") or 0)) and not x.get("compat_audio"):
-                    x["compat_audio"] = True
                     changed = True
+                clean_lib.append(x)
+            elif stype == "http" and x.get("source_url"):
+                x["ingest_state"] = "direct"
+                x["ingest_progress"] = 0
                 clean_lib.append(x)
             else:
                 changed = True
@@ -336,27 +322,19 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
         print(f"[Notify owner error] {exc}")
 
 
-def get_active_tunnel_url(force: bool = False) -> str:
-    now = time.time()
-    if not force:
-        if _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 20.0:
-            return _TUNNEL_CACHE["url"]
-        if not _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 5.0:
-            return ""
-    _TUNNEL_CACHE["checked_at"] = now
+def get_active_tunnel_url() -> str:
     for cmd in (
-        ["journalctl", "-u", "ystream-tunnel", "-n", "1000", "--no-pager"],
-        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "1000", "--no-pager"],
+        ["journalctl", "-u", "ystream-tunnel", "-n", "300", "--no-pager"],
+        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "300", "--no-pager"],
     ):
         try:
             out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3)
             matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", out)
             if matches:
-                _TUNNEL_CACHE["url"] = matches[-1]
                 return matches[-1]
         except Exception:
             pass
-    return _TUNNEL_CACHE["url"]
+    return ""
 
 
 def get_sys_stats() -> dict:
@@ -867,7 +845,6 @@ def build_yplay_dashboard() -> tuple[str, InlineKeyboardMarkup]:
         for row in items:
             if not row.get("probed") and row.get("source_type", "telegram") == "telegram":
                 trigger_prewarm(row)
-                break
     return f"<b>🎬 YPlay — Movie & File Library</b>\nUpdated: <code>{fmt_clock_now()}</code>\n<pre>{html.escape(format_yplay_table_rows(items, start_num=1))}</pre>", InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ Add", callback_data="yp:add"), InlineKeyboardButton("🗑 Remove", callback_data="yp:remove")],
         [InlineKeyboardButton("🔄 Refresh", callback_data="yp:refresh")],
@@ -1019,55 +996,32 @@ def prune_cache_sync(force: bool = False):
 
 
 # =============================================================================
-# DIRECT LINK EXPIRATION DETECTOR, FAST SOCKET ABORT & AUTO-KICKOUT
+# DIRECT LINK EXPIRATION DETECTOR & AUTO-KICKOUT
 # =============================================================================
-def _safe_close(obj):
-    try:
-        obj.close()
-    except Exception:
-        pass
-
-
-def _force_abort_http_resp(resp):
-    try:
-        fp = getattr(resp, "fp", None)
-        raw = getattr(fp, "raw", None)
-        sock = getattr(raw, "_sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    _safe_close(resp)
-
-
-def _open_http_upstream_sync(url: str, req_headers: dict):
-    try:
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers=req_headers), timeout=18)
-        code = getattr(resp, "status", 200)
-        ctype = str(resp.headers.get("Content-Type") or "").lower()
-        if code in EXPIRED_HTTP_CODES or code >= 500 or "text/html" in ctype or "application/json" in ctype:
-            _safe_close(resp)
-            return "expired", None
-        return "ok", resp
-    except urllib.error.HTTPError as e:
-        return ("expired", None) if (e.code in EXPIRED_HTTP_CODES or e.code >= 500) else ("error", None)
-    except Exception:
-        return "error", None
-
-
 def check_http_link_alive_sync(url: str) -> bool:
     if not url:
         return False
-    status, resp = _open_http_upstream_sync(url, {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "*/*", "Range": "bytes=0-1023",
-    })
-    if resp is not None:
-        _safe_close(resp)
-    return status != "expired"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Range": "bytes=0-1023",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            code = getattr(resp, "status", 200)
+            if code in EXPIRED_HTTP_CODES or code >= 500:
+                return False
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                return False
+            return True
+    except urllib.error.HTTPError as e:
+        return False if (e.code in EXPIRED_HTTP_CODES or e.code >= 500) else True
+    except Exception:
+        return True
 
 
 async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
@@ -1100,7 +1054,6 @@ async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
 
 async def check_expired_http_items(manual_refresh: bool = False):
     items = get_library_items()
-    # Never probe an HTTP link that is currently actively streaming (prevents single-connection hosts from dropping it)
     http_items = [
         r for r in items
         if r.get("source_type") == "http"
@@ -1582,7 +1535,7 @@ async def build_status_html() -> str:
     yp_working = sum(1 for m in yp_items if m.get("status") != "error")
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys = await asyncio.to_thread(get_sys_stats)
-    tunnel = await asyncio.to_thread(get_active_tunnel_url, False)
+    tunnel = await asyncio.to_thread(get_active_tunnel_url)
     monitor_status = "Suspended (Shutdown)" if SYSTEM_STOPPED else (f"Active ({ch_monitored} offline)" if ch_monitored > 0 else "Idle (Zero-Load)")
     sections = [
         "<b>📊 YStream Complete System Status</b>", f"Updated: <code>{fmt_clock_now()}</code>\n",
@@ -1936,7 +1889,7 @@ async def preflight_handler():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "stopped": SYSTEM_STOPPED, "bot_connected": tg_client.is_connected, "yplay_count": len(get_library_items()), "channel_count": len(get_channels_sorted()), "tunnel_url": await asyncio.to_thread(get_active_tunnel_url, False)}
+    return {"status": "ok", "stopped": SYSTEM_STOPPED, "bot_connected": tg_client.is_connected, "yplay_count": len(get_library_items()), "channel_count": len(get_channels_sorted()), "tunnel_url": await asyncio.to_thread(get_active_tunnel_url)}
 
 
 @app.get("/api/state")
@@ -2004,13 +1957,12 @@ async def yplay_library(device_id: str = ""):
     prog_all = read_json(PROGRESS_FILE, {})
     dev_prog = prog_all.get(clean_did, {}) if (clean_did and isinstance(prog_all, dict)) else {}
     dev_prog = dev_prog if isinstance(dev_prog, dict) else {}
-    items, enriched, prewarmed_one = get_library_items(), [], False
+    items, enriched = get_library_items(), []
     for idx, x in enumerate(items):
         row = dict(x)
         stype, f_size, cur_dur = row.get("source_type", "telegram"), int(row.get("file_size") or 0), int(row.get("duration") or 0)
-        if not prewarmed_one and ACTIVE_STREAMS_COUNT == 0 and stype == "telegram" and (not row.get("probed") or (f_size > 20 * 1024 * 1024 and cur_dur < 30)):
+        if ACTIVE_STREAMS_COUNT == 0 and stype == "telegram" and (not row.get("probed") or (f_size > 20 * 1024 * 1024 and cur_dur < 30)):
             trigger_prewarm(row)
-            prewarmed_one = True
         row["index"], row["number"], row["source_type"] = idx, idx + 1, stype
         row["ingest_state"], row["ingest_progress"] = str(row.get("ingest_state") or ""), int(row.get("ingest_progress") or 0)
         row["quality"] = detect_quality(row.get("title", ""), int(row.get("width") or 0), int(row.get("height") or 0))
@@ -2078,7 +2030,7 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (128 KiB reads, 2 MiB queue, zero wait_for churn)
+    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (Old bufferless non-blocking startup)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -2093,45 +2045,6 @@ async def yplay_stream(item_ref: str, request: Request):
                 raise HTTPException(status_code=416, detail="Invalid range")
         if total_size > 0 and start_byte > end_byte:
             raise HTTPException(status_code=416, detail="Invalid range bounds")
-        if request.method == "HEAD":
-            if not await asyncio.to_thread(check_http_link_alive_sync, src_url):
-                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
-                raise HTTPException(status_code=410, detail="Direct link expired")
-            headers = {"Accept-Ranges": "bytes", "Content-Type": mime, "Cache-Control": "no-cache"}
-            status_code = 200
-            if total_size > 0 and end_byte >= start_byte:
-                headers["Content-Length"] = str(end_byte - start_byte + 1)
-                if range_header:
-                    headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
-                    status_code = 206
-            return Response(status_code=status_code, headers=headers)
-
-        cached_slices, pos = [], start_byte
-        while total_size > 0 and pos <= end_byte:
-            b_idx = pos // CHUNK_SIZE
-            hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
-            if hit is None:
-                break
-            MEM_BLOCK_CACHE.move_to_end((item_id, b_idx))
-            b_off = pos % CHUNK_SIZE
-            if b_off >= len(hit):
-                break
-            take = min(len(hit) - b_off, end_byte - pos + 1)
-            cached_slices.append(hit[b_off : b_off + take])
-            pos += take
-
-        upstream_resp = None
-        if not (total_size > 0 and pos > end_byte):
-            req_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"}
-            if pos > 0 or end_byte >= 0:
-                req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
-            open_status, upstream_resp = await asyncio.to_thread(_open_http_upstream_sync, src_url, req_headers)
-            if open_status == "expired":
-                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
-                if not cached_slices:
-                    raise HTTPException(status_code=410, detail="Direct link expired")
-            elif open_status == "error" and not cached_slices:
-                raise HTTPException(status_code=502, detail="Upstream direct link unreachable")
 
         headers = {"Accept-Ranges": "bytes", "Content-Type": mime, "Cache-Control": "no-cache"}
         status_code = 200
@@ -2140,96 +2053,75 @@ async def yplay_stream(item_ref: str, request: Request):
             if range_header:
                 headers["Content-Range"] = f"bytes {start_byte}-{end_byte}/{total_size}"
                 status_code = 206
-        if upstream_resp is not None and pos > 0 and getattr(upstream_resp, "status", 200) == 200 and not cached_slices:
-            status_code = 200
-            headers.pop("Content-Range", None)
-            cl = str(upstream_resp.headers.get("Content-Length") or "")
-            if cl.isdigit(): headers["Content-Length"] = cl
-            else: headers.pop("Content-Length", None)
+
+        if request.method == "HEAD":
+            if not await asyncio.to_thread(check_http_link_alive_sync, src_url):
+                asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
+                raise HTTPException(status_code=410, detail="Direct link expired")
+            return Response(status_code=status_code, headers=headers)
 
         async def http_proxy_gen():
             global ACTIVE_STREAMS_COUNT
             ACTIVE_STREAMS_COUNT += 1
             ACTIVE_ITEM_IDS[item_id] = ACTIVE_ITEM_IDS.get(item_id, 0) + 1
+            pos = start_byte
             stop_ev = threading.Event()
-            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
-            loop = asyncio.get_running_loop()
-
-            def _push_eof():
-                if q.full():
-                    try:
-                        q.get_nowait()
-                    except Exception:
-                        pass
-                try:
-                    q.put_nowait(None)
-                except Exception:
-                    pass
-
-            def _cancel_stream():
-                stop_ev.set()
-                if upstream_resp is not None:
-                    try:
-                        loop.create_task(asyncio.to_thread(_force_abort_http_resp, upstream_resp))
-                    except Exception:
-                        pass
-                try:
-                    loop.call_soon_threadsafe(_push_eof)
-                except Exception:
-                    pass
-
-            active_stream_cancels.add(_cancel_stream)
             try:
-                for slc in cached_slices:
-                    if SYSTEM_STOPPED or stop_ev.is_set():
-                        return
-                    yield slc
-                if upstream_resp is None:
+                while total_size > 0 and pos <= end_byte:
+                    b_idx = pos // CHUNK_SIZE
+                    hit = MEM_BLOCK_CACHE.get((item_id, b_idx))
+                    if hit is None:
+                        break
+                    MEM_BLOCK_CACHE.move_to_end((item_id, b_idx))
+                    b_off = pos % CHUNK_SIZE
+                    if b_off >= len(hit):
+                        break
+                    take = min(len(hit) - b_off, end_byte - pos + 1)
+                    yield hit[b_off : b_off + take]
+                    pos += take
+
+                if total_size > 0 and pos > end_byte:
                     return
+
+                req_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"}
+                if pos > 0 or end_byte >= 0:
+                    req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
+
+                q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+                loop = asyncio.get_running_loop()
+                expired_flag = {"expired": False}
 
                 def _pump():
                     try:
-                        while not stop_ev.is_set() and not SYSTEM_STOPPED:
-                            chunk = upstream_resp.read(HTTP_READ_SIZE)
-                            if not chunk or stop_ev.is_set() or SYSTEM_STOPPED:
-                                break
-                            fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
-                            while not fut.done():
-                                if stop_ev.is_set() or SYSTEM_STOPPED:
-                                    try:
-                                        loop.call_soon_threadsafe(fut.cancel)
-                                    except Exception:
-                                        pass
-                                    return
-                                try:
-                                    fut.result(timeout=0.5)
+                        req = urllib.request.Request(src_url, headers=req_headers)
+                        with urllib.request.urlopen(req, timeout=20) as resp:
+                            code = getattr(resp, "status", 200)
+                            ctype = str(resp.headers.get("Content-Type") or "").lower()
+                            if code in EXPIRED_HTTP_CODES or "text/html" in ctype or "application/json" in ctype:
+                                expired_flag["expired"] = True
+                                return
+                            while not stop_ev.is_set() and not SYSTEM_STOPPED:
+                                chunk = resp.read(HTTP_READ_SIZE)
+                                if not chunk or stop_ev.is_set() or SYSTEM_STOPPED:
                                     break
-                                except concurrent.futures.TimeoutError:
-                                    continue
-                                except Exception:
-                                    return
+                                asyncio.run_coroutine_threadsafe(q.put(chunk), loop).result(timeout=15)
+                    except urllib.error.HTTPError as e:
+                        if e.code in EXPIRED_HTTP_CODES:
+                            expired_flag["expired"] = True
                     except Exception:
                         pass
                     finally:
-                        _safe_close(upstream_resp)
                         try:
-                            loop.call_soon_threadsafe(_push_eof)
+                            asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=5)
                         except Exception:
                             pass
 
                 asyncio.create_task(asyncio.to_thread(_pump))
-                blk_idx = pos // CHUNK_SIZE
-                blk_buf = bytearray() if (pos % CHUNK_SIZE) == 0 else None
-                last_disc_check = time.monotonic()
+                blk_idx, blk_buf = pos // CHUNK_SIZE, (bytearray() if (pos % CHUNK_SIZE) == 0 else None)
 
                 while True:
-                    if SYSTEM_STOPPED or stop_ev.is_set():
+                    if SYSTEM_STOPPED or await request.is_disconnected():
                         break
-                    now_m = time.monotonic()
-                    if (now_m - last_disc_check) >= 0.5:
-                        last_disc_check = now_m
-                        if await request.is_disconnected():
-                            break
                     blk = await q.get()
                     if blk is None:
                         break
@@ -2240,24 +2132,19 @@ async def yplay_stream(item_ref: str, request: Request):
                             put_cached_block(item_id, blk_idx, bytes(blk_buf[:CHUNK_SIZE]), write_disk=False)
                             del blk_buf[:CHUNK_SIZE]
                             blk_idx += 1
+
+                if expired_flag["expired"]:
+                    asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
             finally:
                 stop_ev.set()
-                active_stream_cancels.discard(_cancel_stream)
-                if upstream_resp is not None:
-                    asyncio.create_task(asyncio.to_thread(_force_abort_http_resp, upstream_resp))
                 ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
                 cnt = ACTIVE_ITEM_IDS.get(item_id, 1) - 1
                 if cnt <= 0: ACTIVE_ITEM_IDS.pop(item_id, None)
                 else: ACTIVE_ITEM_IDS[item_id] = cnt
-                while not q.empty():
-                    try:
-                        q.get_nowait()
-                    except Exception:
-                        break
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 2. Telegram Media Stream (64 MB RAM + 1.5 GB Disk Cache, zero prewarm contention)
+    # 2. Telegram Media Stream (64 MB RAM + 1.5 GB Disk Cache)
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
@@ -2389,7 +2276,6 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
     else:
         cmd.extend(["-c:v", "copy"])
 
-    # Always transcode audio to stereo AAC with async resampling for glitch-free fragmented MP4 A/V sync
     cmd.extend([
         "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000",
         "-avoid_negative_ts", "make_zero", "-f", "mp4",
