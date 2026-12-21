@@ -33,7 +33,7 @@
       --text: #f8fafc;
       --muted: #94a3b8;
       --border: rgba(255, 255, 255, 0.11);
-      --ctrl-glass: rgba(15, 20, 30, 0.66);
+      --ctrl-glass: rgba(15, 20, 30, 0.68);
     }
 
     *, *::before, *::after {
@@ -43,6 +43,10 @@
       -webkit-tap-highlight-color: transparent;
       -webkit-focus-ring-color: transparent !important;
       outline: none !important;
+    }
+
+    button {
+      touch-action: manipulation;
     }
 
     html:focus, body:focus, div:focus, video:focus, aside:focus,
@@ -196,7 +200,7 @@
       align-items: center;
       justify-content: center;
       gap: 11px;
-      padding: 20px;
+      padding: 24px;
       text-align: center;
       color: #cbd5e1;
       cursor: pointer;
@@ -253,7 +257,11 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+      padding: 28px 24px;
+      padding-top: max(24px, env(safe-area-inset-top));
+      padding-right: max(24px, env(safe-area-inset-right));
+      padding-bottom: max(24px, env(safe-area-inset-bottom));
+      padding-left: max(24px, env(safe-area-inset-left));
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.14s ease;
@@ -272,6 +280,7 @@
     .launch-header { text-align: center; }
 
     .launch-heading {
+      font-size: 1.5rem;
       font-size: clamp(1.22rem, 2.8vw, 1.72rem);
       font-weight: 800;
       letter-spacing: -0.3px;
@@ -289,8 +298,9 @@
     .launch-tile {
       width: 100%;
       background: rgba(255, 255, 255, 0.04);
-      border: 1.5px solid rgba(255, 255, 255, 0.13);
+      border: 2px solid rgba(255, 255, 255, 0.13);
       border-radius: 22px;
+      padding: 40px 24px;
       padding: clamp(32px, 5vw, 52px) 24px;
       display: flex;
       flex-direction: column;
@@ -300,13 +310,16 @@
       color: #fff;
       cursor: pointer;
       text-align: center;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
     }
 
     .launch-tile:hover,
     .launch-tile:focus,
-    .launch-tile:focus-visible {
-      background: rgba(255, 255, 255, 0.095);
-      border-color: rgba(255, 255, 255, 0.94) !important;
+    .launch-tile:focus-visible,
+    .launch-tile.tv-focused {
+      background: rgba(255, 255, 255, 0.11);
+      border-color: #ffffff !important;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24) !important;
     }
 
     .launch-tile:active { transform: scale(0.985); }
@@ -335,6 +348,7 @@
     }
 
     .launch-name {
+      font-size: 1.38rem;
       font-size: clamp(1.22rem, 2.5vw, 1.54rem);
       font-weight: 800;
       letter-spacing: -0.2px;
@@ -453,10 +467,10 @@
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 52px;
-      height: 52px;
+      width: 56px;
+      height: 56px;
       border-radius: 50%;
-      background: rgba(10, 14, 22, 0.65);
+      background: rgba(10, 14, 22, 0.72);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -469,8 +483,8 @@
 
     .center-loader::after {
       content: "";
-      width: 28px;
-      height: 28px;
+      width: 30px;
+      height: 30px;
       border-radius: 50%;
       border: 2.5px solid rgba(255, 255, 255, 0.22);
       border-top-color: #ffffff;
@@ -520,6 +534,7 @@
       display: inline-block;
       background: rgba(0, 0, 0, 0.78);
       color: #fff;
+      font-size: 1.08rem;
       font-size: clamp(0.9rem, 2.2vw, 1.3rem);
       font-weight: 600;
       line-height: 1.38;
@@ -599,7 +614,7 @@
       cursor: pointer;
     }
 
-    /* Modern Fullscreen Player HUD */
+    /* Modern Fullscreen Player HUD (Generous 4-side TV & Desktop breathing room) */
     .hud {
       position: absolute;
       top: 0;
@@ -617,7 +632,8 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+      padding: 26px 30px;
+      padding: clamp(20px, 2.8vw, 30px) clamp(24px, 3.2vw, 34px);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.14s ease;
@@ -630,13 +646,13 @@
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 14px;
+      gap: 16px;
     }
 
     .hud-top-left {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 14px;
       min-width: 0;
       flex: 1;
     }
@@ -644,13 +660,13 @@
     .hud-top-right {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
       flex-shrink: 0;
     }
 
     .icon-btn {
-      width: 42px;
-      height: 42px;
+      width: 44px;
+      height: 44px;
       border-radius: 12px;
       background: var(--ctrl-glass);
       color: #f8fafc;
@@ -667,7 +683,8 @@
     .hud-meta { min-width: 0; }
 
     .hud-title {
-      font-size: clamp(0.96rem, 2.1vw, 1.28rem);
+      font-size: 1.15rem;
+      font-size: clamp(0.98rem, 2.2vw, 1.32rem);
       font-weight: 800;
       color: #fff;
       white-space: nowrap;
@@ -675,16 +692,16 @@
       text-overflow: ellipsis;
     }
 
-    .hud-sub { font-size: 0.76rem; color: #cbd5e1; margin-top: 2px; }
+    .hud-sub { font-size: 0.78rem; color: #cbd5e1; margin-top: 2px; }
 
     /* Top-Right Circular Status Indicator (Storing XX% / Direct play) */
     .ingest-badge {
       position: relative;
-      width: 66px;
-      height: 66px;
+      width: 72px;
+      height: 72px;
       border-radius: 50%;
-      background: rgba(12, 16, 24, 0.84);
-      border: 1.5px solid rgba(255, 255, 255, 0.16);
+      background: rgba(12, 16, 24, 0.86);
+      border: 1.5px solid rgba(255, 255, 255, 0.18);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -719,40 +736,41 @@
       border: 2px solid rgba(148, 163, 184, 0.42);
     }
 
-    .ingest-text { position: relative; z-index: 1; font-size: 0.62rem; font-weight: 800; line-height: 1.15; color: #f8fafc; }
-    .ingest-pct { position: relative; z-index: 1; font-size: 0.66rem; font-weight: 900; line-height: 1.1; color: #ffffff; margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .ingest-text { position: relative; z-index: 1; font-size: 0.64rem; font-weight: 800; line-height: 1.15; color: #f8fafc; }
+    .ingest-pct { position: relative; z-index: 1; font-size: 0.68rem; font-weight: 900; line-height: 1.1; color: #ffffff; margin-top: 1px; font-variant-numeric: tabular-nums; }
 
-    /* Sleek DTH Channel Banner (Live TV) */
+    /* Restored Older Larger DTH Channel Banner (Live TV) */
     .dish-osd {
       display: flex;
       align-items: center;
-      gap: 12px;
-      background: rgba(12, 16, 24, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      padding: 7px 14px;
-      border-radius: 12px;
+      gap: 14px;
+      background: rgba(14, 17, 25, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 10px 18px;
+      border-radius: 16px;
       flex-shrink: 0;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
     }
 
     .dish-num {
-      font-size: clamp(1.45rem, 3vw, 2.05rem);
+      font-size: 2.15rem;
+      font-size: clamp(1.85rem, 3.6vw, 2.5rem);
       font-weight: 900;
       line-height: 1;
       letter-spacing: -0.5px;
       color: #fff;
       font-variant-numeric: tabular-nums;
-      padding-right: 12px;
+      padding-right: 14px;
       border-right: 1px solid rgba(255, 255, 255, 0.16);
     }
 
-    .dish-info { display: flex; flex-direction: column; gap: 2px; }
-    .dish-name { font-size: clamp(0.88rem, 1.8vw, 1.1rem); font-weight: 800; color: #fff; }
-    .dish-live { display: inline-flex; align-items: center; gap: 5px; font-size: 0.68rem; font-weight: 700; color: #cbd5e1; }
-    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .dish-info { display: flex; flex-direction: column; gap: 3px; }
+    .dish-name { font-size: 1.08rem; font-size: clamp(0.95rem, 2vw, 1.2rem); font-weight: 800; color: #fff; }
+    .dish-live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: #cbd5e1; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-    /* Physically Fixed Center Slot — Play/Pause button NEVER jumps on press/click */
+    /* Fixed Center Wrapper so Play/Pause NEVER shifts downward on press/click */
     .center-play-wrap {
       position: absolute;
       top: 50%;
@@ -769,12 +787,13 @@
       pointer-events: none !important;
     }
 
+    /* Circular Center Play/Pause Button */
     .center-play-btn {
-      width: 64px;
-      height: 64px;
-      border-radius: 18px;
-      background: rgba(10, 14, 22, 0.62);
-      border: 1.5px solid transparent;
+      width: 66px;
+      height: 66px;
+      border-radius: 50%;
+      background: rgba(10, 14, 22, 0.72);
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
       color: #ffffff;
       display: flex;
       align-items: center;
@@ -794,25 +813,25 @@
     .hud-bottom {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
       width: 100%;
     }
 
-    .yt-progress-row { display: flex; align-items: center; gap: 12px; width: 100%; }
+    .yt-progress-row { display: flex; align-items: center; gap: 14px; width: 100%; }
 
     .time-lbl {
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       font-weight: 700;
       color: #f1f5f9;
       font-variant-numeric: tabular-nums;
-      min-width: 46px;
+      min-width: 48px;
     }
     .time-lbl.end { text-align: right; }
 
     .yt-track-wrap {
       position: relative;
       flex: 1;
-      height: 28px;
+      height: 30px;
       display: flex;
       align-items: center;
       cursor: pointer;
@@ -852,10 +871,10 @@
       position: absolute;
       top: 50%;
       left: 0;
-      width: 14px;
-      height: 14px;
-      margin-left: -7px;
-      margin-top: -7px;
+      width: 15px;
+      height: 15px;
+      margin-left: -7.5px;
+      margin-top: -7.5px;
       border-radius: 50%;
       background: #ff2a36;
       border: 2px solid #fff;
@@ -865,13 +884,13 @@
 
     .scrub-bubble {
       position: absolute;
-      bottom: 24px;
+      bottom: 26px;
       left: 0;
       transform: translate3d(0px, 0, 0) translateX(-50%);
       background: #121620;
       border: 1px solid rgba(255, 255, 255, 0.24);
       color: #fff;
-      font-size: 0.76rem;
+      font-size: 0.78rem;
       font-weight: 800;
       padding: 4px 10px;
       border-radius: 8px;
@@ -888,24 +907,24 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
     }
 
-    .ctrl-grp { display: flex; align-items: center; gap: 8px; }
+    .ctrl-grp { display: flex; align-items: center; gap: 10px; }
 
     .ctrl-btn {
       background: var(--ctrl-glass);
       color: #f8fafc;
       border: 1.5px solid transparent;
-      padding: 7px 13px;
+      padding: 8px 14px;
       border-radius: 10px;
-      font-size: 0.8rem;
+      font-size: 0.82rem;
       font-weight: 700;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      min-height: 36px;
+      min-height: 38px;
       cursor: pointer;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
@@ -937,8 +956,8 @@
     .err-btn:focus,
     .err-btn:focus-visible,
     .err-btn:hover {
-      background: rgba(255, 255, 255, 0.22) !important;
-      border-color: rgba(255, 255, 255, 0.92) !important;
+      background: rgba(255, 255, 255, 0.24) !important;
+      border-color: rgba(255, 255, 255, 0.94) !important;
     }
 
     .d-tab:focus,
@@ -969,10 +988,11 @@
 
     .mob-sheet {
       position: fixed;
-      right: max(22px, env(safe-area-inset-right));
+      right: 28px;
+      right: max(28px, env(safe-area-inset-right));
       top: 50%;
       transform: translate3d(18px, -50%, 0);
-      width: min(350px, 90vw);
+      width: min(360px, 90vw);
       max-height: 78vh;
       z-index: 170;
       background: rgba(15, 20, 30, 0.97);
@@ -1280,25 +1300,25 @@
     .d-tag { font-size: 0.66rem; font-weight: 800; padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: #cbd5e1; }
     .d-tag.live { background: rgba(229, 9, 20, 0.28); color: #fca5a5; }
 
-    /* Mobile Landscape Compact Adjustments */
+    /* Mobile Landscape Compact Adjustments (Clear corner breathing room + safe areas) */
     body.mobile-client .hud {
-      padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+      padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     }
-    body.mobile-client .icon-btn { width: 38px; height: 38px; border-radius: 10px; }
-    body.mobile-client .dish-osd { padding: 5px 10px; border-radius: 10px; gap: 9px; }
-    body.mobile-client .dish-num { font-size: 1.3rem; padding-right: 9px; }
-    body.mobile-client .dish-name { font-size: 0.84rem; }
-    body.mobile-client .hud-title { font-size: 0.92rem; }
-    body.mobile-client .hud-sub { font-size: 0.68rem; }
-    body.mobile-client .ingest-badge { width: 54px; height: 54px; }
-    body.mobile-client .ingest-text { font-size: 0.54rem; }
-    body.mobile-client .ingest-pct { font-size: 0.58rem; }
-    body.mobile-client .ctrl-btn { padding: 6px 11px; font-size: 0.74rem; min-height: 32px; border-radius: 9px; }
+    body.mobile-client .icon-btn { width: 40px; height: 40px; border-radius: 11px; }
+    body.mobile-client .dish-osd { padding: 8px 14px; border-radius: 13px; gap: 11px; }
+    body.mobile-client .dish-num { font-size: 1.55rem; padding-right: 11px; }
+    body.mobile-client .dish-name { font-size: 0.92rem; }
+    body.mobile-client .hud-title { font-size: 0.95rem; }
+    body.mobile-client .hud-sub { font-size: 0.7rem; }
+    body.mobile-client .ingest-badge { width: 58px; height: 58px; }
+    body.mobile-client .ingest-text { font-size: 0.56rem; }
+    body.mobile-client .ingest-pct { font-size: 0.6rem; }
+    body.mobile-client .ctrl-btn { padding: 6px 12px; font-size: 0.75rem; min-height: 34px; border-radius: 9px; }
     body.mobile-client .side-drawer { width: min(340px, 85vw); }
     body.mobile-client .yt-track-wrap { height: 32px; }
     body.mobile-client .sub-overlay { bottom: 18%; }
 
-    /* Mobile Portrait YouTube-Style Vertical Layout (16:9 via padding-top for universal WebView support) */
+    /* Mobile Portrait YouTube-Style Vertical Layout */
     body.mobile-portrait {
       display: flex;
       flex-direction: column;
@@ -1323,7 +1343,7 @@
       background: #000;
     }
 
-    body.mobile-portrait .hud { padding: 8px 10px; justify-content: space-between; }
+    body.mobile-portrait .hud { padding: 10px 12px; justify-content: space-between; }
 
     body.mobile-portrait #menuBtn,
     body.mobile-portrait #hudMeta,
@@ -1334,7 +1354,7 @@
 
     body.mobile-portrait .hud-top { justify-content: flex-end; }
     body.mobile-portrait .icon-btn { width: 34px; height: 34px; border-radius: 9px; }
-    body.mobile-portrait .center-play-btn { width: 48px; height: 48px; border-radius: 14px; }
+    body.mobile-portrait .center-play-btn { width: 52px; height: 52px; border-radius: 50%; }
     body.mobile-portrait .center-loader { width: 44px; height: 44px; }
     body.mobile-portrait .center-loader::after { width: 24px; height: 24px; }
     body.mobile-portrait .hud-bottom { gap: 4px; }
@@ -1452,7 +1472,7 @@
             <span id="hudIngestPct" class="ingest-pct hidden">0%</span>
           </div>
 
-          <!-- Sleek DTH Channel Banner (Live TV Only) -->
+          <!-- Restored Larger DTH Channel Banner (Live TV Only) -->
           <div id="dishOsd" class="dish-osd">
             <div id="dishNum" class="dish-num">02</div>
             <div class="dish-info">
@@ -1471,7 +1491,7 @@
         </div>
       </div>
 
-      <!-- Fixed Center Wrapper so Play/Pause NEVER shifts downward on press/click -->
+      <!-- Fixed Center Wrapper so circular Play/Pause NEVER shifts downward on press/click -->
       <div id="centerPlayWrap" class="center-play-wrap hidden">
         <button type="button" id="centerPlayBtn" class="center-play-btn" aria-label="Play or Pause" onclick="event.stopPropagation(); toggleVodPlay();"></button>
       </div>
@@ -1492,7 +1512,7 @@
 
         <div class="controls-row">
           <div class="ctrl-grp" id="leftCtrlGrp">
-            <!-- Screen Fit button (Distinct screen-ratio icon, clearly different from Full/Exit brackets) -->
+            <!-- Screen Fit button (Distinct screen-ratio icon, clearly different from Full/Exit arrows) -->
             <button type="button" id="aspectBtn" class="ctrl-btn" aria-label="Screen Mode" onclick="cycleAspectMode();">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
@@ -1550,7 +1570,7 @@
     <div id="bootSplashText" class="boot-splash-text">Opening...</div>
   </div>
 
-  <!-- Clean 2-Box Startup Picker -->
+  <!-- Clean 2-Box Startup Picker (TV defaults focus to Live TV via JS + .tv-focused) -->
   <div id="launchScreen" class="launch-screen" role="dialog" aria-modal="true" aria-label="Choose Startup Mode">
     <div class="launch-inner">
       <div class="launch-header">
@@ -1884,6 +1904,7 @@
     let shakaPlayer = null;
     let playSessionId = 0;
     let launchOpen = false;
+    let launchFocusSide = "live";
     let offlineOpen = false;
     let settingsOpen = false;
     let settingsView = "root";
@@ -1913,6 +1934,9 @@
     let drawerOpen = false;
     let isZapping = false;
     let autoMutedForBoot = false;
+    let hlsNetRetries = 0;
+    let hlsMediaRetries = 0;
+    let hlsRetryTimer = null;
 
     let isSystemStopped = false;
     let shutdownSnapshot = null;
@@ -1931,6 +1955,38 @@
     function isCenterPlayReady() {
       return !centerPlayWrap.classList.contains("hidden") && !centerPlayWrap.classList.contains("loading-hide");
     }
+
+    /* Default TV Focus Helper for 2-Box Ask Screen */
+    function setLaunchFocus(side) {
+      launchFocusSide = side === "yplay" ? "yplay" : "live";
+      const target = launchFocusSide === "yplay" ? launchYPlayBtn : launchLiveBtn;
+      const other = launchFocusSide === "yplay" ? launchLiveBtn : launchYPlayBtn;
+      if (!IS_MOBILE_CLIENT) {
+        other.classList.remove("tv-focused");
+        target.classList.add("tv-focused");
+        target.focus({ preventScroll: true });
+      }
+    }
+
+    function clearLaunchFocus() {
+      launchLiveBtn.classList.remove("tv-focused");
+      launchYPlayBtn.classList.remove("tv-focused");
+    }
+
+    launchLiveBtn.addEventListener("focus", () => {
+      if (!IS_MOBILE_CLIENT && launchOpen) {
+        launchFocusSide = "live";
+        launchYPlayBtn.classList.remove("tv-focused");
+        launchLiveBtn.classList.add("tv-focused");
+      }
+    });
+    launchYPlayBtn.addEventListener("focus", () => {
+      if (!IS_MOBILE_CLIENT && launchOpen) {
+        launchFocusSide = "yplay";
+        launchLiveBtn.classList.remove("tv-focused");
+        launchYPlayBtn.classList.add("tv-focused");
+      }
+    });
 
     /* Mobile Fullscreen Button inside Player HUD (Distinct expand/compress icon) */
     let mobFsBtn = null;
@@ -2076,7 +2132,7 @@
       connectSystemEvents();
       await Promise.allSettled([fetchChannels(false), fetchYPlay(false)]);
 
-      if (launchOpen) { showLaunchScreen(); return; }
+      if (launchOpen) { showLaunchScreen(launchFocusSide); return; }
       if (!isLive && activeYPlayId) {
         const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
         if (idx >= 0) loadYPlay(idx, true, maxConfirmedPos || null);
@@ -2460,7 +2516,7 @@
       if (launchYPlayCount) launchYPlayCount.textContent = ypCnt > 0 ? `${ypCnt} ${ypCnt === 1 ? "File" : "Files"}` : "Files";
     }
 
-    function showLaunchScreen(preferredFocus = null) {
+    function showLaunchScreen(preferredSide = "live") {
       launchOpen = true;
       hideLoading();
       hideError();
@@ -2470,17 +2526,18 @@
       updateLaunchCounts();
       launchScreen.classList.add("show");
       clearBootClasses();
+      const initSide = preferredSide === "yplay" ? "yplay" : "live";
+      setLaunchFocus(initSide);
       if (!IS_MOBILE_CLIENT) {
-        setTimeout(() => {
-          const target = preferredFocus || launchLiveBtn;
-          if (target) target.focus({ preventScroll: true });
-        }, 30);
+        requestAnimationFrame(() => { if (launchOpen) setLaunchFocus(launchFocusSide); });
+        setTimeout(() => { if (launchOpen) setLaunchFocus(launchFocusSide); }, 90);
       }
       sendDevicePing();
     }
 
     function hideLaunchScreen() {
       launchOpen = false;
+      clearLaunchFocus();
       launchScreen.classList.remove("show");
       clearBootClasses();
     }
@@ -2686,7 +2743,7 @@
         shutdownSnapshot = null;
 
         await resolveDirectTunnel();
-        if (snap && snap.mode === "launch") { fetchChannels(false); fetchYPlay(false); showLaunchScreen(); return; }
+        if (snap && snap.mode === "launch") { fetchChannels(false); fetchYPlay(false); showLaunchScreen("live"); return; }
         if (snap && snap.mode === "yplay") {
           await fetchYPlay(false);
           if (snap.yplayId) {
@@ -2819,7 +2876,7 @@
       if (isScrubbing) { exitScrubMode(false); progressBar.focus({ preventScroll: true }); return true; }
       if (drawerOpen && !isPortraitDocked()) { closeDrawer(true); return true; }
       if (!isLive && !activeYPlayId && !isPortraitDocked()) {
-        if (getDefaultStartupMode() === "") { showLaunchScreen(launchYPlayBtn); return true; }
+        if (getDefaultStartupMode() === "") { showLaunchScreen("yplay"); return true; }
         if (!exitConfirmReady) { showExitToast(); return true; }
         return false;
       }
@@ -2855,7 +2912,7 @@
           if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen && !offlineOpen) {
             centerLoader.classList.add("show"); centerPlayWrap.classList.add("loading-hide");
           }
-        }, 200);
+        }, 450);
       }
     }
 
@@ -3390,7 +3447,8 @@
 
     /* Playback Engines */
     async function cleanupPlayers() {
-      clearTimeout(liveFailTimer); clearTimeout(unmuteTimer); clearTimeout(channelWatchdogTimer); hideError();
+      clearTimeout(liveFailTimer); clearTimeout(unmuteTimer); clearTimeout(channelWatchdogTimer); clearTimeout(hlsRetryTimer);
+      hideError();
       video.classList.remove("has-frame"); video.muted = true;
       try { video.pause(); } catch (_) {}
       if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (_) {} hls = null; }
@@ -3423,14 +3481,31 @@
     function startHlsUrl(url, ch, autoPlay, session) {
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
       if (hls) { hls.destroy(); hls = null; }
+      hlsNetRetries = 0;
+      hlsMediaRetries = 0;
       if (window.Hls && window.Hls.isSupported()) {
-        hls = new Hls({ enableWorker: true, lowLatencyMode: false, liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5, maxBufferLength: 10, maxMaxBufferLength: 20, backBufferLength: 6, maxBufferHole: 0.5, highBufferWatchdogPeriod: 1, startFragPrefetch: true });
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          liveSyncDurationCount: 4,
+          liveMaxLatencyDurationCount: 8,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 45,
+          backBufferLength: 10,
+          maxBufferHole: 0.8,
+          highBufferWatchdogPeriod: 2,
+          startFragPrefetch: true,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingMaxRetry: 3,
+          fragLoadingMaxRetry: 4,
+          fragLoadingRetryDelay: 800,
+          fragLoadingMaxRetryTimeout: 8000
+        });
         hls.loadSource(url); hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set((hls.levels || []).map((lv) => lv.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
-          hls.currentLevel = -1;
           liveAudioOptions = extractUniqueLiveAudio((hls.audioTracks || []).map((t, idx) => ({ id: idx, lang: t.lang || t.name || "" })));
           if (liveAudioOptions.length >= 2) {
             const tam = liveAudioOptions.find((x) => x.label === "Tamil") || liveAudioOptions[0];
@@ -3438,7 +3513,27 @@
           }
           if (autoPlay) safePlayVideo();
         });
-        hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal && session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session); });
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          hlsNetRetries = 0;
+          hlsMediaRetries = 0;
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (!data || !data.fatal || session !== playSessionId || Number(activeChannelNum) !== Number(ch.num)) return;
+          if (!navigator.onLine) { showOfflineScreen(); return; }
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hlsNetRetries < 2) {
+            hlsNetRetries += 1;
+            clearTimeout(hlsRetryTimer);
+            hlsRetryTimer = setTimeout(() => {
+              if (hls && session === playSessionId && Number(activeChannelNum) === Number(ch.num)) hls.startLoad();
+            }, 600);
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && hlsMediaRetries < 2) {
+            hlsMediaRetries += 1;
+            try { hls.recoverMediaError(); return; } catch (_) {}
+          }
+          handleLiveFallback(ch, autoPlay, session);
+        });
       } else {
         liveAvailableHeights = []; liveAudioOptions = []; video.src = url; video.load(); if (autoPlay) safePlayVideo();
       }
@@ -3494,17 +3589,36 @@
         if (session === playSessionId && isLive && Number(activeChannelNum) === Number(ch.num) && !video.classList.contains("has-frame")) {
           if (!navigator.onLine) showOfflineScreen(); else reportAndHandleChannelFailure(ch);
         }
-      }, 12000);
+      }, 15000);
 
       const urlLower = String(ch.url || "").toLowerCase();
       const isDash = ch.type === "dash" || ch.type === "dash-clearkey" || urlLower.includes(".mpd");
       if (isDash && window.shaka && shaka.Player.isBrowserSupported()) {
         shakaPlayer = new shaka.Player(); await shakaPlayer.attach(video);
         if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
-        const cfg = { abr: { enabled: true }, streaming: { bufferingGoal: 4, rebufferingGoal: 0.8, lowLatencyMode: false, jumpLargeGaps: true } };
+        const cfg = {
+          abr: { enabled: true },
+          streaming: {
+            bufferingGoal: 12,
+            rebufferingGoal: 3,
+            bufferBehind: 15,
+            lowLatencyMode: false,
+            jumpLargeGaps: true,
+            retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 1.5, fuzzFactor: 0.3, timeout: 15000 }
+          },
+          manifest: {
+            retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 1.5, fuzzFactor: 0.3, timeout: 12000 }
+          }
+        };
         if (ch.kid && ch.key) cfg.drm = { clearKeys: { [ch.kid]: ch.key } };
         shakaPlayer.configure(cfg);
-        shakaPlayer.addEventListener("error", () => { if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session); });
+        shakaPlayer.addEventListener("error", (ev) => {
+          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num)) return;
+          const detail = ev && ev.detail;
+          const isCrit = !(window.shaka && shaka.util && shaka.util.Error) || !detail || detail.severity === shaka.util.Error.Severity.CRITICAL;
+          if (!isCrit) return;
+          handleLiveFallback(ch, autoPlay, session);
+        });
         try {
           await shakaPlayer.load(ch.url);
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
@@ -3557,7 +3671,7 @@
       exitScrubMode(false); applyAspectMode(0, false); lastHudFocusEl = centerPlayBtn;
 
       populateYPlayTracks(item, false); configureHudMode(true); updateIngestIndicator(item); renderYPlayListPane();
-      /* Direct stream natively whenever possible; only invoke FFmpeg when compat_audio/non-default track/quality/fallback requires it */
+      /* Use backend fragmented-MP4 remux for compat_audio (.mkv / 5.1 / non-native) or alternate audio track */
       transcodeMode = Boolean(item.compat_audio) || vodAudioIdx !== 0;
       hudTitle.textContent = item.title;
       hudSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${normalizeVodQualityLabel(item)} • ${fmtGB(item.file_size)}`;
@@ -3593,6 +3707,7 @@
     video.addEventListener("loadeddata", () => { hideError(); if (!isLive && video.videoWidth > 0) video.classList.add("has-frame"); });
     video.addEventListener("playing", () => {
       if (isSystemStopped || launchOpen || offlineOpen) { video.pause(); return; }
+      errorRetries = 0; hlsNetRetries = 0; hlsMediaRetries = 0;
       hideError(); hideLoading(); clearTimeout(channelWatchdogTimer); video.classList.add("has-frame"); sendDevicePing();
       clearTimeout(unmuteTimer);
       unmuteTimer = setTimeout(() => { if (!isSystemStopped && !launchOpen && !offlineOpen && !autoMutedForBoot) video.muted = false; syncIcons(); }, 60);
@@ -3684,15 +3799,21 @@
         return;
       }
 
+      /* 2-Box Ask Screen: Live TV focused by default on TV, Left/Right switches cleanly */
       if (launchOpen) {
-        if (ok && (active === launchLiveBtn || active === launchYPlayBtn)) { e.preventDefault(); active.click(); return; }
-        if (dir === "RIGHT") { e.preventDefault(); launchYPlayBtn.focus({ preventScroll: true }); }
-        else if (dir === "LEFT") { e.preventDefault(); launchLiveBtn.focus({ preventScroll: true }); }
-        else if (dir === "DOWN" || dir === "UP") { e.preventDefault(); if (active !== launchLiveBtn && active !== launchYPlayBtn) launchLiveBtn.focus({ preventScroll: true }); }
+        if (ok) {
+          e.preventDefault();
+          const chosen = (active === launchYPlayBtn || (active !== launchLiveBtn && launchFocusSide === "yplay")) ? launchYPlayBtn : launchLiveBtn;
+          chosen.click();
+          return;
+        }
+        if (dir === "RIGHT") { e.preventDefault(); setLaunchFocus("yplay"); }
+        else if (dir === "LEFT") { e.preventDefault(); setLaunchFocus("live"); }
+        else if (dir === "DOWN" || dir === "UP") { e.preventDefault(); setLaunchFocus(launchFocusSide || "live"); }
         return;
       }
 
-      /* Fixed Android TV Settings Navigation: reaches Close, Back & all rows cleanly */
+      /* Android TV Settings Navigation: reaches Close, Back & all rows cleanly */
       if (settingsOpen) {
         const visibleHdr = [settingsBack, settingsClose].filter((b) => b && !b.classList.contains("hidden"));
         const rows = Array.from(settingsBody.querySelectorAll(".ms-row"));
@@ -3747,13 +3868,8 @@
           return;
         }
 
-        if (dir) {
-          e.preventDefault();
-          (rows[0] || settingsClose).focus({ preventScroll: true });
-        } else if (ok) {
-          e.preventDefault();
-          (rows[0] || settingsClose).click();
-        }
+        if (dir) { e.preventDefault(); (rows[0] || settingsClose).focus({ preventScroll: true }); }
+        else if (ok) { e.preventDefault(); (rows[0] || settingsClose).click(); }
         return;
       }
 
@@ -3996,12 +4112,18 @@
       const defMode = getDefaultStartupMode();
       if (!defMode) {
         launchOpen = true;
-        if (!IS_MOBILE_CLIENT) setTimeout(() => launchLiveBtn.focus({ preventScroll: true }), 20);
+        setLaunchFocus("live");
+        if (!IS_MOBILE_CLIENT) {
+          requestAnimationFrame(() => { if (launchOpen) setLaunchFocus(launchFocusSide); });
+          setTimeout(() => { if (launchOpen) setLaunchFocus(launchFocusSide); }, 100);
+        }
         const netOk = await resolveDirectTunnel();
         if (!netOk) { showOfflineScreen(); return; }
         sendDevicePing(); connectSystemEvents(); if (isSystemStopped) return;
         await Promise.allSettled([fetchChannels(false), fetchYPlay(false)]);
-        updateLaunchCounts(); return;
+        updateLaunchCounts();
+        if (launchOpen && !IS_MOBILE_CLIENT) setLaunchFocus(launchFocusSide);
+        return;
       }
       const bootStart = Date.now();
       const netOk = await resolveDirectTunnel();
@@ -4015,7 +4137,7 @@
       clearBootClasses(); await enterModeFromLaunch(defMode);
     })();
 
-    /* Poll /api/state only when SSE is disconnected (avoids Azure/Cloudflare load spikes) */
+    /* Poll /api/state only when SSE is disconnected */
     setInterval(() => {
       if (document.visibilityState !== "visible" || !navigator.onLine) return;
       if (!sseConnected) checkSystemStateFast();
