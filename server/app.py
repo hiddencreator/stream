@@ -56,7 +56,8 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
-STREAM_READ_SIZE = 65536  # 64 KiB low-latency read buffer
+HTTP_READ_SIZE = 131072  # 128 KiB batch read (2 MiB buffer with maxsize=16)
+FFMPEG_READ_SIZE = 65536  # 64 KiB direct pipe read (no wait_for cancellation)
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
 MAX_MEM_BLOCKS = 64  # 64 MiB hot RAM LRU cache
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB (2 GB) Telegram Bot upload limit
@@ -67,10 +68,12 @@ CACHE_PRUNE_COOLDOWN = 60.0
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
-MP4_COPY_AUDIO_CODECS = {"aac", "mp3"}
-# Remux .mkv/.ts/.avi etc. to fragmented MP4 so Android TV / mobile start fast without cue stalling
+# Remux .mkv/.ts/.avi etc. to fragmented MP4 so Android TV / mobile start smoothly
 REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
-SURROUND_HINT_RE = re.compile(r"(?:ac3|dd5\.1|ddp|eac3|dts|truehd|atmos|5\.1|7\.1)", re.IGNORECASE)
+SURROUND_HINT_RE = re.compile(
+    r"(?:^|[\s._\-\[\(])(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos|5\.1|7\.1)(?:$|[\s._\-\]\)])",
+    re.IGNORECASE,
+)
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
 EXPIRED_HTTP_CODES = {401, 403, 404, 405, 410, 416, 451}
@@ -125,7 +128,7 @@ tg_client = Client(
 )
 
 active_play_procs: OrderedDict[str, asyncio.subprocess.Process] = OrderedDict()
-active_stop_events: set[threading.Event] = set()
+active_stream_cancels: set = set()
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 ingest_sem = asyncio.Semaphore(1)
@@ -139,6 +142,7 @@ bulk_upload_buffers: dict[int, dict] = {}
 LAST_SYSTEM_UPDATE: float = time.time()
 LAST_CACHE_PRUNE: float = 0.0
 ACTIVE_STREAMS_COUNT: int = 0
+ACTIVE_ITEM_IDS: dict[str, int] = {}
 _TUNNEL_CACHE: dict = {"url": "", "checked_at": 0.0}
 
 
@@ -250,9 +254,9 @@ def flush_devices_to_disk(force: bool = False):
 
 
 def trigger_shutdown_wake():
-    for ev in list(active_stop_events):
+    for cancel_cb in list(active_stream_cancels):
         try:
-            ev.set()
+            cancel_cb()
         except Exception:
             pass
 
@@ -315,11 +319,7 @@ def authorize_user(user: Optional[User], allow_claim: bool = True) -> bool:
 
 async def safe_edit_message(msg: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None):
     try:
-        await msg.edit_text(
-            text,
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=reply_markup,
-        )
+        await msg.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=reply_markup)
     except MessageNotModified:
         pass
     except Exception as exc:
@@ -331,12 +331,7 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
     if owner <= 0 or not tg_client.is_connected:
         return
     try:
-        await tg_client.send_message(
-            owner,
-            text,
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=reply_markup,
-        )
+        await tg_client.send_message(owner, text, parse_mode=enums.ParseMode.HTML, reply_markup=reply_markup)
     except Exception as exc:
         print(f"[Notify owner error] {exc}")
 
@@ -344,7 +339,7 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
 def get_active_tunnel_url(force: bool = False) -> str:
     now = time.time()
     if not force:
-        if _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 45.0:
+        if _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 20.0:
             return _TUNNEL_CACHE["url"]
         if not _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 5.0:
             return ""
@@ -377,7 +372,6 @@ def get_sys_stats() -> dict:
         mem_used_mb = max(0, (total_kb - avail_kb) // 1024)
     except Exception:
         pass
-
     disk_used_gb, disk_total_gb = 0.0, 0.0
     try:
         du = shutil.disk_usage("/")
@@ -385,13 +379,7 @@ def get_sys_stats() -> dict:
         disk_used_gb = du.used / (1024 ** 3)
     except Exception:
         pass
-
-    return {
-        "mem_used_mb": mem_used_mb,
-        "mem_total_mb": mem_total_mb,
-        "disk_used_gb": disk_used_gb,
-        "disk_total_gb": disk_total_gb,
-    }
+    return {"mem_used_mb": mem_used_mb, "mem_total_mb": mem_total_mb, "disk_used_gb": disk_used_gb, "disk_total_gb": disk_total_gb}
 
 
 def fmt_uptime(sec: float) -> str:
@@ -401,9 +389,7 @@ def fmt_uptime(sec: float) -> str:
     m, s = divmod(s, 60)
     if d > 0:
         return f"{d}d {h}h {m}m"
-    if h > 0:
-        return f"{h}h {m}m"
-    return f"{m}m {s}s"
+    return f"{h}h {m}m" if h > 0 else f"{m}m {s}s"
 
 
 def fmt_ago(ts: float) -> str:
@@ -422,9 +408,7 @@ def fmt_ago(ts: float) -> str:
 
 
 def fmt_ist_full(ts: float) -> str:
-    if not ts or ts <= 0:
-        return "Unknown"
-    return datetime.fromtimestamp(ts, tz=IST_TZ).strftime("%d %b %Y, %I:%M:%S %p IST")
+    return "Unknown" if (not ts or ts <= 0) else datetime.fromtimestamp(ts, tz=IST_TZ).strftime("%d %b %Y, %I:%M:%S %p IST")
 
 
 def fmt_clock_now() -> str:
@@ -433,9 +417,7 @@ def fmt_clock_now() -> str:
 
 def truncate_text(text: str, max_len: int) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(s) <= max_len:
-        return s
-    return s[: max_len - 2].rstrip() + ".."
+    return s if len(s) <= max_len else s[: max_len - 2].rstrip() + ".."
 
 
 def sanitize_filename_for_disk(name: str) -> str:
@@ -444,39 +426,33 @@ def sanitize_filename_for_disk(name: str) -> str:
     stem, ext = os.path.splitext(base)
     if ext.lower() not in VIDEO_EXTS:
         ext = ".mp4"
-    stem = (stem.strip(" .") or f"Movie_{int(time.time())}")[:110]
-    return f"{stem}{ext}"
+    return f"{(stem.strip(' .') or f'Movie_{int(time.time())}')[:110]}{ext}"
 
 
 def render_progress_bar(pct: int, width: int = 12) -> str:
-    p = max(0, min(100, int(pct)))
-    filled = int(round((p / 100.0) * width))
+    filled = int(round((max(0, min(100, int(pct))) / 100.0) * width))
     return ("█" * filled) + ("░" * (width - filled))
 
 
 def build_ingest_table_html(title: str, size_bytes: int, stage: str, pct: int, note: str = "") -> str:
     p = max(0, min(100, int(pct)))
-    bar = render_progress_bar(p, 12)
     rows = [
         "Field   Details",
         "--------------------------------------",
         f"File    {truncate_text(title, 29)}",
         f"Size    {fmt_bytes(size_bytes) if size_bytes > 0 else 'Streaming'}",
         f"Stage   {stage}",
-        f"Prog    [{bar}] {p}%",
+        f"Prog    [{render_progress_bar(p, 12)}] {p}%",
     ]
     out = f"<pre>{html.escape(chr(10).join(rows))}</pre>"
-    if note:
-        out += f"\n{note}"
-    return out
+    return f"{out}\n{note}" if note else out
 
 
 # =============================================================================
 # DEVICE DETECTION & IN-MEMORY LIGHTWEIGHT TRACKING
 # =============================================================================
 def classify_device_type(device_id: str, user_agent: str, native_model: str = "") -> str:
-    did = str(device_id or "").lower()
-    ua = str(user_agent or "").lower()
+    did, ua = str(device_id or "").lower(), str(user_agent or "").lower()
     if did.startswith("tv_") or native_model or any(x in ua for x in ("smart-tv", "smarttv", "googletv", "android tv", "tizen", "webos", "bravia", "mitv", "aft")):
         return "Android TV / Smart TV"
     if did.startswith("mob_") or any(x in ua for x in ("mobile", "iphone", "ipad", "android")):
@@ -497,7 +473,6 @@ def detect_device_name(user_agent: str, client_model: str = "", platform: str = 
         if cm.upper().startswith(("RMX", "CPH", "V2", "LE2", "NE2")):
             return truncate_text(f"Android ({cm})", 28)
         return truncate_text(cm, 28)
-
     ua = str(user_agent or "")
     m = re.search(r";\s*([^;()]+?)\s+Build/", ua)
     if m:
@@ -513,20 +488,8 @@ def detect_device_name(user_agent: str, client_model: str = "", platform: str = 
             if "shield" in low_m:
                 return "NVIDIA Shield TV"
             return truncate_text(raw_model, 28)
-
     low_ua = ua.lower()
-    browser = ""
-    if "edg/" in low_ua:
-        browser = "Edge"
-    elif "opr/" in low_ua or "opera" in low_ua:
-        browser = "Opera"
-    elif "firefox/" in low_ua:
-        browser = "Firefox"
-    elif "chrome/" in low_ua or "crios/" in low_ua:
-        browser = "Chrome"
-    elif "safari/" in low_ua:
-        browser = "Safari"
-
+    browser = "Edge" if "edg/" in low_ua else ("Opera" if ("opr/" in low_ua or "opera" in low_ua) else ("Firefox" if "firefox/" in low_ua else ("Chrome" if ("chrome/" in low_ua or "crios/" in low_ua) else ("Safari" if "safari/" in low_ua else ""))))
     if str(device_id).startswith("tv_"):
         return "Android TV App"
     if "tizen" in low_ua or "samsung" in low_ua:
@@ -548,45 +511,24 @@ def detect_device_name(user_agent: str, client_model: str = "", platform: str = 
     if "linux" in low_ua:
         return f"Linux PC ({browser})" if browser else "Linux Browser"
     plat = str(platform or "").strip()
-    if plat:
-        return truncate_text(f"{plat} ({browser})" if browser else plat, 28)
-    return "Smart TV / Web"
+    return truncate_text(f"{plat} ({browser})" if browser else plat, 28) if plat else "Smart TV / Web"
 
 
-def record_device_activity(
-    device_id: str,
-    user_agent: str = "",
-    client_model: str = "",
-    platform: str = "",
-    activity: Optional[str] = None,
-    playing: Optional[str] = None,
-    media_num: Optional[int] = None,
-) -> Optional[dict]:
+def record_device_activity(device_id: str, user_agent: str = "", client_model: str = "", platform: str = "", activity: Optional[str] = None, playing: Optional[str] = None, media_num: Optional[int] = None) -> Optional[dict]:
     clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
     if len(clean_id) < 6:
         return None
-
-    now = time.time()
-    rec = DEVICES_MEM.get(clean_id)
-    ua_clean = str(user_agent or "").strip()
-    model_clean = str(client_model or "").strip()
-    plat_clean = str(platform or "").strip()
+    now, rec = time.time(), DEVICES_MEM.get(clean_id)
+    ua_clean, model_clean, plat_clean = str(user_agent or "").strip(), str(client_model or "").strip(), str(platform or "").strip()
     num_clean = max(0, int(media_num or 0)) if media_num is not None else 0
     state_changed = False
-
     if not isinstance(rec, dict):
         rec = {
-            "device_id": clean_id,
-            "name": detect_device_name(ua_clean, model_clean, plat_clean, clean_id),
-            "device_type": classify_device_type(clean_id, ua_clean, model_clean),
-            "user_agent": ua_clean[:240],
-            "client_model": model_clean[:60],
-            "created_at": int(now),
-            "last_seen": now,
-            "explicit_offline": False,
+            "device_id": clean_id, "name": detect_device_name(ua_clean, model_clean, plat_clean, clean_id),
+            "device_type": classify_device_type(clean_id, ua_clean, model_clean), "user_agent": ua_clean[:240],
+            "client_model": model_clean[:60], "created_at": int(now), "last_seen": now, "explicit_offline": False,
             "activity": activity if activity in ("live", "yplay", "idle") else "idle",
-            "media_num": num_clean,
-            "playing": truncate_text(playing, 64) if playing else "",
+            "media_num": num_clean, "playing": truncate_text(playing, 64) if playing else "",
         }
         DEVICES_MEM[clean_id] = rec
         state_changed = True
@@ -595,23 +537,18 @@ def record_device_activity(
             rec["user_agent"] = ua_clean[:240]
         if model_clean and model_clean.upper() != "K":
             rec["client_model"] = model_clean[:60]
-
         cur_name = str(rec.get("name") or "")
-        generic_names = ("Device", "K", "Smart TV / Web", "Android Phone", "Android Phone (Chrome)", "Android TV", "Windows PC", "Windows PC (Chrome)")
-        if (model_clean and model_clean.upper() != "K") or cur_name in generic_names or not cur_name:
+        if (model_clean and model_clean.upper() != "K") or cur_name in ("Device", "K", "Smart TV / Web", "Android Phone", "Android Phone (Chrome)", "Android TV", "Windows PC", "Windows PC (Chrome)") or not cur_name:
             better = detect_device_name(rec.get("user_agent", ua_clean), rec.get("client_model", model_clean), plat_clean, clean_id)
             if better and better != cur_name:
                 rec["name"] = better
                 state_changed = True
-
         if not rec.get("device_type"):
             rec["device_type"] = classify_device_type(clean_id, rec.get("user_agent", ua_clean), rec.get("client_model", model_clean))
-
         if rec.get("explicit_offline"):
             rec["explicit_offline"] = False
             state_changed = True
         rec["last_seen"] = now
-
         if activity in ("live", "yplay", "idle") and rec.get("activity") != activity:
             rec["activity"] = activity
             state_changed = True
@@ -623,20 +560,16 @@ def record_device_activity(
             if rec.get("playing") != new_play:
                 rec["playing"] = new_play
                 state_changed = True
-
     flush_devices_to_disk(force=state_changed)
     return rec
 
 
 def mark_device_offline_now(device_id: str) -> bool:
     clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
-    if len(clean_id) < 6:
-        return False
-    rec = DEVICES_MEM.get(clean_id)
+    rec = DEVICES_MEM.get(clean_id) if len(clean_id) >= 6 else None
     if not isinstance(rec, dict):
         return False
-    rec["explicit_offline"] = True
-    rec["last_seen"] = time.time()
+    rec["explicit_offline"], rec["last_seen"] = True, time.time()
     flush_devices_to_disk(force=True)
     return True
 
@@ -649,50 +582,30 @@ def get_devices_ordered() -> list[dict]:
         d["num"] = idx
         if not d.get("name") or str(d.get("name")).strip() in ("Device", "K"):
             d["name"] = detect_device_name(d.get("user_agent", ""), d.get("client_model", ""), "", d.get("device_id", ""))
-        last_seen = float(d.get("last_seen") or 0)
-        d["is_online"] = (not bool(d.get("explicit_offline", False))) and ((now - last_seen) <= DEVICE_ONLINE_TTL)
+        d["is_online"] = (not bool(d.get("explicit_offline", False))) and ((now - float(d.get("last_seen") or 0)) <= DEVICE_ONLINE_TTL)
     return items
 
 
 def count_online_devices() -> int:
     now = time.time()
-    cnt = 0
-    for k, d in DEVICES_MEM.items():
-        if not is_valid_device_record(k, d):
-            continue
-        if not d.get("explicit_offline", False) and (now - float(d.get("last_seen") or 0)) <= DEVICE_ONLINE_TTL:
-            cnt += 1
-    return cnt
+    return sum(1 for k, d in DEVICES_MEM.items() if is_valid_device_record(k, d) and not d.get("explicit_offline", False) and (now - float(d.get("last_seen") or 0)) <= DEVICE_ONLINE_TTL)
 
 
 def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
     devices = get_devices_ordered()
-    total = len(devices)
-    active_cnt = sum(1 for d in devices if d.get("is_online"))
-    lines = [
-        "<b>📱 Device Management</b>",
-        f"Total: <code>{total}</code>  |  Online: <code>{active_cnt}</code>  |  <code>{fmt_clock_now()}</code>\n",
-    ]
+    lines = ["<b>📱 Device Management</b>", f"Total: <code>{len(devices)}</code>  |  Online: <code>{sum(1 for d in devices if d.get('is_online'))}</code>  |  <code>{fmt_clock_now()}</code>\n"]
     if not devices:
         lines.append("<i>No devices have opened the app or website yet.</i>")
         return "\n".join(lines), InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="dev:refresh")]])
-
-    table_rows = ["No. | Device Name     | St | Md | #", "----+-----------------+----+----+---"]
+    rows = ["No. | Device Name     | St | Md | #", "----+-----------------+----+----+---"]
     for d in devices:
-        num_str = str(d.get("num", 0)).ljust(3)
-        name_str = truncate_text(d.get("name") or "Smart TV / Web", 15).ljust(15)
-        st_icon = "🟢" if d.get("is_online") else "🔴"
-        act = d.get("activity") or "idle"
-        md_icon = "🎬" if act == "yplay" else ("📺" if act == "live" else "💤")
-        m_num = int(d.get("media_num") or 0)
-        table_rows.append(f"{num_str} | {name_str} | {st_icon} | {md_icon} | {str(m_num) if m_num > 0 else '-'}")
-
-    lines.append(f"<pre>{html.escape(chr(10).join(table_rows))}</pre>")
-    kb = InlineKeyboardMarkup([
+        act, m_num = d.get("activity") or "idle", int(d.get("media_num") or 0)
+        rows.append(f"{str(d.get('num', 0)).ljust(3)} | {truncate_text(d.get('name') or 'Smart TV / Web', 15).ljust(15)} | {'🟢' if d.get('is_online') else '🔴'} | {'🎬' if act == 'yplay' else ('📺' if act == 'live' else '💤')} | {str(m_num) if m_num > 0 else '-'}")
+    lines.append(f"<pre>{html.escape(chr(10).join(rows))}</pre>")
+    return "\n".join(lines), InlineKeyboardMarkup([
         [InlineKeyboardButton("ℹ️ Details", callback_data="dev:info_prompt"), InlineKeyboardButton("🗑 Remove", callback_data="dev:remove_prompt")],
         [InlineKeyboardButton("🔄 Refresh", callback_data="dev:refresh")],
     ])
-    return "\n".join(lines), kb
 
 
 # =============================================================================
@@ -700,21 +613,13 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
 # =============================================================================
 def get_channels_sorted() -> list[dict]:
     chans = read_json(CHANNELS_FILE, DEFAULT_CHANNELS)
-    if not isinstance(chans, list):
-        return list(DEFAULT_CHANNELS)
-    valid = [c for c in chans if isinstance(c, dict)]
+    valid = [c for c in chans if isinstance(c, dict)] if isinstance(chans, list) else list(DEFAULT_CHANNELS)
     valid.sort(key=lambda c: int(c.get("num") or 0))
     return valid
 
 
 def fetch_url_text_sync(url: str, timeout: int = 4) -> tuple[int, str]:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "*/*",
-        },
-    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return getattr(resp, "status", 200), resp.read(6144).decode("utf-8", errors="ignore")
 
@@ -727,8 +632,7 @@ def verify_playable_with_ffprobe_sync(url: str, timeout: int = 5) -> bool:
             "-rw_timeout", "3500000", "-analyzeduration", "2000000", "-probesize", "1000000",
             "-show_entries", "stream=codec_type", "-of", "json", url,
         ]
-        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)
-        streams = json.loads(out).get("streams") or []
+        streams = json.loads(subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)).get("streams") or []
         return any(isinstance(s, dict) and s.get("codec_type") in ("video", "audio") for s in streams)
     except Exception:
         return False
@@ -743,9 +647,7 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
             return "offline"
         low_u = url.lower()
         if ".m3u8" in low_u:
-            if "#EXTM3U" not in sample:
-                return "offline"
-            if "#EXT-X-KEY" in sample and "METHOD=NONE" not in sample and not has_drm_keys:
+            if "#EXTM3U" not in sample or ("#EXT-X-KEY" in sample and "METHOD=NONE" not in sample and not has_drm_keys):
                 return "offline"
             for line in sample.splitlines():
                 ln = line.strip()
@@ -753,16 +655,12 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
                     child_url = urljoin(url, ln)
                     if ".m3u8" in child_url.lower():
                         c_code, c_body = fetch_url_text_sync(child_url, timeout=4)
-                        if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body:
-                            return "offline"
-                        if "#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys:
+                        if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body or ("#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys):
                             return "offline"
                     break
             return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
         if ".mpd" in low_u:
-            if "<MPD" not in sample and "urn:mpeg:dash" not in sample:
-                return "offline"
-            if "contentprotection" in sample.lower() and not has_drm_keys:
+            if ("<MPD" not in sample and "urn:mpeg:dash" not in sample) or ("contentprotection" in sample.lower() and not has_drm_keys):
                 return "offline"
             return "online" if has_drm_keys else ("online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline")
         return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
@@ -773,26 +671,15 @@ def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
 
 
 async def live_check_channels(manual_refresh: bool = False):
-    chans = get_channels_sorted()
-    if not chans:
-        return
-    now = time.time()
-    targets = [
-        c for c in chans
-        if c.get("status") != "online" and (manual_refresh or not c.get("client_failed") or (now - float(c.get("failed_at") or 0)) >= CLIENT_FAIL_COOLDOWN)
-    ]
+    chans, now = get_channels_sorted(), time.time()
+    targets = [c for c in chans if c.get("status") != "online" and (manual_refresh or not c.get("client_failed") or (now - float(c.get("failed_at") or 0)) >= CLIENT_FAIL_COOLDOWN)]
     if not targets:
         return
-    results = await asyncio.gather(
-        *(asyncio.to_thread(probe_stream_url_sync, c.get("url", ""), bool(c.get("kid") and c.get("key"))) for c in targets),
-        return_exceptions=True,
-    )
+    results = await asyncio.gather(*(asyncio.to_thread(probe_stream_url_sync, c.get("url", ""), bool(c.get("kid") and c.get("key"))) for c in targets), return_exceptions=True)
     changed, recovered_list = False, []
     for ch, res in zip(targets, results):
         if not isinstance(res, Exception) and res == "online":
-            ch["status"] = "online"
-            ch["client_failed"] = False
-            ch["failed_at"] = 0
+            ch["status"], ch["client_failed"], ch["failed_at"] = "online", False, 0
             changed = True
             recovered_list.append(ch)
     if changed:
@@ -810,26 +697,18 @@ def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
         rows.append(f"{str(c.get('num')).ljust(4)} {truncate_text(c.get('name') or 'Channel', 23).ljust(24)} {'🟢' if c.get('status') == 'online' else '🔴'}")
     if not chans:
         rows.append("No channels configured.")
-    txt = f"<b>📺 YStream — Live TV Channels</b>\nUpdated: <code>{fmt_clock_now()}</code>\n<pre>{html.escape(chr(10).join(rows))}</pre>"
-    kb = InlineKeyboardMarkup([
+    return f"<b>📺 YStream — Live TV Channels</b>\nUpdated: <code>{fmt_clock_now()}</code>\n<pre>{html.escape(chr(10).join(rows))}</pre>", InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ Add", callback_data="ys:add"), InlineKeyboardButton("🗑 Remove", callback_data="ys:remove"), InlineKeyboardButton("✏️ Edit", callback_data="ys:edit")],
         [InlineKeyboardButton("🔄 Refresh", callback_data="ys:refresh")],
     ])
-    return txt, kb
 
 
 def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str, str, str, str, str]]]:
     lines = [ln.strip() for ln in (raw_text or "").strip().splitlines() if ln.strip()]
     if len(lines) not in (3, 5):
-        return False, (
-            "❌ <b>Invalid Format!</b>\nSend <b>3 lines</b> (normal stream):\n"
-            "<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\n"
-            "Or <b>5 lines</b> (ClearKey DRM stream):\n"
-            "<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId (32 hex)\nkey (32 hex)</code>"
-        ), None
+        return False, "❌ <b>Invalid Format!</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\nOr <b>5 lines</b> (ClearKey DRM):\n<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId (32 hex)\nkey (32 hex)</code>", None
     name, url, logo = lines[0], lines[1], lines[2]
-    kid = lines[3].strip().lower() if len(lines) == 5 else ""
-    key = lines[4].strip().lower() if len(lines) == 5 else ""
+    kid, key = (lines[3].strip().lower(), lines[4].strip().lower()) if len(lines) == 5 else ("", "")
     if len(name) < 2 or len(name) > 40:
         return False, "❌ <b>Invalid Channel Name:</b> Must be between 2 and 40 characters.", None
     parsed = urlparse(url)
@@ -840,17 +719,15 @@ def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str
         extracted_mpd = qs["mpd"][0].rstrip("?&").strip()
         if extracted_mpd.startswith(("http://", "https://")):
             url = extracted_mpd
-        if not kid:
-            kid = (qs.get("keyId") or qs.get("kid") or [""])[0].strip().lower()
-        if not key:
-            key = (qs.get("key") or [""])[0].strip().lower()
+        kid = kid or (qs.get("keyId") or qs.get("kid") or [""])[0].strip().lower()
+        key = key or (qs.get("key") or [""])[0].strip().lower()
     logo_clean = logo.replace("assets/", "").strip()
     if not re.match(r"^[a-zA-Z0-9._-]+\.webp$", logo_clean, re.IGNORECASE):
         return False, "❌ <b>Invalid Logo Name:</b> Must end with <code>.webp</code> (example: <code>suntv.webp</code>).", None
     if (kid and not key) or (key and not kid):
         return False, "❌ <b>Incomplete ClearKey DRM:</b> Provide both <code>keyId</code> and <code>key</code>.", None
     if kid and key and (not re.match(r"^[0-9a-f]{32}$", kid) or not re.match(r"^[0-9a-f]{32}$", key)):
-        return False, "❌ <b>Invalid ClearKey Format:</b> Both <code>keyId</code> and <code>key</code> must be 32-character hex strings.", None
+        return False, "❌ <b>Invalid ClearKey Format:</b> Both must be 32-character hex strings.", None
     return True, "", (name, url, logo_clean, kid, key)
 
 
@@ -858,21 +735,13 @@ def make_channel_obj(num: int, name: str, url: str, logo: str, kid: str = "", ke
     palette = ["#d92323", "#c2410c", "#6d28d9", "#be185d", "#0f766e", "#1d4ed8", "#047857", "#7e22ce", "#0369a1"]
     has_keys = bool(kid and key)
     obj = {
-        "num": int(num),
-        "id": f"ch_{num}_{re.sub(r'[^a-z0-9]', '', name.lower())[:12]}",
-        "short": re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{num}",
-        "bg": palette[num % len(palette)],
-        "name": name,
-        "type": "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls"),
-        "url": url,
-        "logo": logo,
-        "status": "offline",
-        "client_failed": False,
-        "failed_at": 0,
+        "num": int(num), "id": f"ch_{num}_{re.sub(r'[^a-z0-9]', '', name.lower())[:12]}",
+        "short": re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{num}", "bg": palette[num % len(palette)],
+        "name": name, "type": "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls"),
+        "url": url, "logo": logo, "status": "offline", "client_failed": False, "failed_at": 0,
     }
     if has_keys:
-        obj["kid"] = kid
-        obj["key"] = key
+        obj["kid"], obj["key"] = kid, key
     return obj
 
 
@@ -885,17 +754,14 @@ async def mark_channel_status(num: int, new_status: str, notify: bool = True, fr
     if new_status == "offline":
         target["status"] = "offline"
         if from_client:
-            target["client_failed"] = True
-            target["failed_at"] = int(time.time())
+            target["client_failed"], target["failed_at"] = True, int(time.time())
         write_json(CHANNELS_FILE, chans)
         broadcast_event("channels")
         if notify and old_status != "offline":
             table = "No.  Channel Name             Status\n--------------------------------------\n" + f"{str(target['num']).ljust(4)} {truncate_text(target['name'], 23).ljust(24)} 🔴"
             await notify_owner(f"⚠️ <b>Channel Stream Offline</b>\n<pre>{html.escape(table)}</pre>")
     else:
-        target["status"] = "online"
-        target["client_failed"] = False
-        target["failed_at"] = 0
+        target["status"], target["client_failed"], target["failed_at"] = "online", False, 0
         write_json(CHANNELS_FILE, chans)
         broadcast_event("channels")
         if notify and old_status != "online":
@@ -913,32 +779,19 @@ def get_library_items() -> list[dict]:
 
 def detect_quality(title: str, width: int = 0, height: int = 0) -> str:
     w, h = int(width or 0), int(height or 0)
-    if w >= 3200 or h >= 1800:
-        return "4K"
-    if w >= 2200 or h >= 1200:
-        return "2K"
-    if w >= 1600 or h >= 900:
-        return "1080p"
-    if w >= 1100 or h >= 600:
-        return "720p"
-    if w >= 720 or h >= 400:
-        return "480p"
-    if w >= 480 or h >= 300:
-        return "360p"
+    if w >= 3200 or h >= 1800: return "4K"
+    if w >= 2200 or h >= 1200: return "2K"
+    if w >= 1600 or h >= 900: return "1080p"
+    if w >= 1100 or h >= 600: return "720p"
+    if w >= 720 or h >= 400: return "480p"
+    if w >= 480 or h >= 300: return "360p"
     low = (title or "").lower()
-    if re.search(r"\b(2160p|4k|uhd)\b", low):
-        return "4K"
-    if re.search(r"\b(1440p|2k|qhd)\b", low):
-        return "2K"
-    if re.search(r"\b(1080p|fhd)\b", low):
-        return "1080p"
-    if re.search(r"\b(720p|hd)\b", low):
-        return "720p"
-    if re.search(r"\b(480p|sd)\b", low):
-        return "480p"
-    if re.search(r"\b360p\b", low):
-        return "360p"
-    return "720p"
+    if re.search(r"\b(2160p|4k|uhd)\b", low): return "4K"
+    if re.search(r"\b(1440p|2k|qhd)\b", low): return "2K"
+    if re.search(r"\b(1080p|fhd)\b", low): return "1080p"
+    if re.search(r"\b(720p|hd)\b", low): return "720p"
+    if re.search(r"\b(480p|sd)\b", low): return "480p"
+    return "360p" if re.search(r"\b360p\b", low) else "720p"
 
 
 def fmt_bytes(size: int) -> str:
@@ -949,8 +802,7 @@ def fmt_bytes(size: int) -> str:
 
 
 def resolve_lang_label(lang_raw: str, title_raw: str, fallback: str) -> tuple[str, bool]:
-    l_clean = (lang_raw or "").strip().lower()
-    t_clean = (title_raw or "").strip()
+    l_clean, t_clean = (lang_raw or "").strip().lower(), (title_raw or "").strip()
     t_low = t_clean.lower()
     if l_clean in LANG_NAMES:
         name = LANG_NAMES[l_clean]
@@ -960,18 +812,14 @@ def resolve_lang_label(lang_raw: str, title_raw: str, fallback: str) -> tuple[st
             return val, val == "Tamil"
     if t_clean and t_clean.lower() not in ("und", "unknown", "stereo", "aac", "ac3", "eac3"):
         return t_clean[:18], "tamil" in t_low
-    if l_clean and l_clean != "und":
-        return l_clean.upper()[:8], False
-    return fallback, False
+    return (l_clean.upper()[:8], False) if (l_clean and l_clean != "und") else (fallback, False)
 
 
 def is_video_msg(msg: Message) -> bool:
     if msg.video or msg.animation:
         return True
     if msg.document:
-        mime = (msg.document.mime_type or "").lower()
-        name = (msg.document.file_name or "").lower()
-        return mime.startswith("video/") or name.endswith(VIDEO_EXTS)
+        return (msg.document.mime_type or "").lower().startswith("video/") or (msg.document.file_name or "").lower().endswith(VIDEO_EXTS)
     return False
 
 
@@ -980,51 +828,31 @@ def get_media_info(msg: Message) -> Optional[dict]:
         return None
     media = msg.video or msg.document or msg.animation
     title = str(getattr(media, "file_name", None) or msg.caption or f"Movie_{msg.id}.mp4").strip()
-    mime = getattr(media, "mime_type", None) or "video/mp4"
     size = int(getattr(media, "file_size", None) or 0)
     raw_dur = int(getattr(media, "duration", None) or 0)
-    duration = 0 if (size > 20 * 1024 * 1024 and raw_dur < 30) else raw_dur
-    width = int(getattr(media, "width", 0) or 0)
-    height = int(getattr(media, "height", 0) or 0)
+    width, height = int(getattr(media, "width", 0) or 0), int(getattr(media, "height", 0) or 0)
     return {
-        "id": f"{msg.chat.id}_{msg.id}",
-        "source_type": "telegram",
-        "ingest_state": "",
-        "ingest_progress": 0,
-        "chat_id": msg.chat.id,
-        "message_id": msg.id,
-        "title": title,
-        "mime_type": mime,
-        "file_size": size,
-        "duration": duration,
-        "width": width,
-        "height": height,
-        "quality": detect_quality(title, width, height),
-        "audio_codec": "",
-        "audio_channels": 0,
-        "compat_audio": item_requires_remux(title),
-        "audio_tracks": [],
-        "default_audio_idx": 0,
-        "subtitles": [],
-        "probed": False,
-        "status": "working",
-        "added_at": int(time.time()),
+        "id": f"{msg.chat.id}_{msg.id}", "source_type": "telegram", "ingest_state": "", "ingest_progress": 0,
+        "chat_id": msg.chat.id, "message_id": msg.id, "title": title,
+        "mime_type": getattr(media, "mime_type", None) or "video/mp4", "file_size": size,
+        "duration": 0 if (size > 20 * 1024 * 1024 and raw_dur < 30) else raw_dur,
+        "width": width, "height": height, "quality": detect_quality(title, width, height),
+        "audio_codec": "", "audio_channels": 0, "compat_audio": item_requires_remux(title),
+        "audio_tracks": [], "default_audio_idx": 0, "subtitles": [], "probed": False, "status": "working", "added_at": int(time.time()),
     }
 
 
 def format_yplay_table_rows(items: list[dict], start_num: int = 1) -> str:
     lines = ["No.  File Title", "----------------------------------------------"]
     for offset, m in enumerate(items):
-        num_str = str(start_num + offset).ljust(4)
-        title_str = truncate_text(m.get("title") or "Untitled", 34)
+        num_str, title_str = str(start_num + offset).ljust(4), truncate_text(m.get("title") or "Untitled", 34)
         if m.get("status") == "error":
             lines.append(f"{num_str} {title_str} 🔴")
         else:
             q_str = detect_quality(m.get("title", ""), int(m.get("width") or 0), int(m.get("height") or 0))
             tracks = m.get("audio_tracks") or []
             lang_cnt = max(1, len({str(t.get("label") or "").lower() for t in tracks if isinstance(t, dict) and t.get("label")})) if tracks else 1
-            st_state = m.get("ingest_state")
-            st_pct = int(m.get("ingest_progress") or 0)
+            st_state, st_pct = m.get("ingest_state"), int(m.get("ingest_progress") or 0)
             st_tag = f" · Storing {st_pct}%" if st_state == "storing" else (" · Direct" if st_state == "direct" else "")
             lines.append(f"{num_str} {title_str}")
             lines.append(f"     {q_str} · {lang_cnt}Lang · 🟢{st_tag}")
@@ -1040,13 +868,10 @@ def build_yplay_dashboard() -> tuple[str, InlineKeyboardMarkup]:
             if not row.get("probed") and row.get("source_type", "telegram") == "telegram":
                 trigger_prewarm(row)
                 break
-    table = format_yplay_table_rows(items, start_num=1)
-    txt = f"<b>🎬 YPlay — Movie & File Library</b>\nUpdated: <code>{fmt_clock_now()}</code>\n<pre>{html.escape(table)}</pre>"
-    kb = InlineKeyboardMarkup([
+    return f"<b>🎬 YPlay — Movie & File Library</b>\nUpdated: <code>{fmt_clock_now()}</code>\n<pre>{html.escape(format_yplay_table_rows(items, start_num=1))}</pre>", InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ Add", callback_data="yp:add"), InlineKeyboardButton("🗑 Remove", callback_data="yp:remove")],
         [InlineKeyboardButton("🔄 Refresh", callback_data="yp:refresh")],
     ])
-    return txt, kb
 
 
 def safe_item_dir(item_id: str) -> Path:
@@ -1161,10 +986,7 @@ def cleanup_orphan_tmps_sync():
             pass
     for entry in INGEST_DIR.iterdir():
         try:
-            if entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                entry.unlink(missing_ok=True)
+            shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -1207,7 +1029,6 @@ def _safe_close(obj):
 
 
 def _force_abort_http_resp(resp):
-    """Shut down the underlying TCP socket immediately so blocked reads stop pulling bytes on seek/disconnect."""
     try:
         fp = getattr(resp, "fp", None)
         raw = getattr(fp, "raw", None)
@@ -1222,17 +1043,9 @@ def _force_abort_http_resp(resp):
     _safe_close(resp)
 
 
-def _read_http_fast(resp, size: int = STREAM_READ_SIZE) -> bytes:
-    """Use read1() when available so HTTPResponse yields the first arriving packet without waiting to fill `size`."""
-    read1 = getattr(resp, "read1", None)
-    if callable(read1):
-        return read1(size)
-    return resp.read(size)
-
-
 def _open_http_upstream_sync(url: str, req_headers: dict):
     try:
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers=req_headers), timeout=12)
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=req_headers), timeout=18)
         code = getattr(resp, "status", 200)
         ctype = str(resp.headers.get("Content-Type") or "").lower()
         if code in EXPIRED_HTTP_CODES or code >= 500 or "text/html" in ctype or "application/json" in ctype:
@@ -1287,7 +1100,13 @@ async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
 
 async def check_expired_http_items(manual_refresh: bool = False):
     items = get_library_items()
-    http_items = [r for r in items if r.get("source_type") == "http" and r.get("source_url") and (manual_refresh or r.get("ingest_state") != "storing")]
+    # Never probe an HTTP link that is currently actively streaming (prevents single-connection hosts from dropping it)
+    http_items = [
+        r for r in items
+        if r.get("source_type") == "http"
+        and r.get("source_url")
+        and (manual_refresh or (r.get("ingest_state") != "storing" and str(r.get("id")) not in ACTIVE_ITEM_IDS))
+    ]
     if not http_items:
         return
     results = await asyncio.gather(*(asyncio.to_thread(check_http_link_alive_sync, str(r.get("source_url") or "")) for r in http_items), return_exceptions=True)
@@ -1348,7 +1167,6 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
         label, is_tamil = resolve_lang_label(tags.get("language", ""), tags.get("title", ""), f"Audio {a_idx + 1}")
         audio_tracks.append({"index": a_idx, "label": label, "codec": codec, "channels": channels, "is_tamil": is_tamil})
         a_idx += 1
-
     default_audio_idx = next((tr["index"] for tr in audio_tracks if tr["is_tamil"]), 0)
     subtitles, seen_sub_labels, s_idx = [], set(), 0
     for s in streams:
@@ -1363,27 +1181,19 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
                 seen_sub_labels.add(norm_lbl)
                 subtitles.append({"index": s_idx, "label": label, "codec": codec})
         s_idx += 1
-
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
     first_channels = int(audio_tracks[0].get("channels") or 0) if audio_tracks else 0
-    needs_remux = item_requires_remux(title_hint, first_codec, first_channels)
     w, h = int(v_stream.get("width") or 0), int(v_stream.get("height") or 0)
     try:
         dur = int(float(fmt_info.get("duration") or 0))
     except Exception:
         dur = 0
-    if file_size > 20 * 1024 * 1024 and dur < 30:
-        dur = 0
     return {
-        "audio_codec": first_codec,
-        "audio_channels": first_channels,
-        "compat_audio": needs_remux,
-        "audio_tracks": audio_tracks,
-        "default_audio_idx": default_audio_idx,
-        "subtitles": subtitles,
-        "width": w, "height": h, "duration": dur,
-        "probed": True,
-        "status": "working" if (w > 0 or audio_tracks) else "error",
+        "audio_codec": first_codec, "audio_channels": first_channels,
+        "compat_audio": item_requires_remux(title_hint, first_codec, first_channels),
+        "audio_tracks": audio_tracks, "default_audio_idx": default_audio_idx, "subtitles": subtitles,
+        "width": w, "height": h, "duration": 0 if (file_size > 20 * 1024 * 1024 and dur < 30) else dur,
+        "probed": True, "status": "working" if (w > 0 or audio_tracks) else "error",
     }
 
 
@@ -1432,8 +1242,7 @@ def update_item_ingest_progress(item_id: str, state: str, pct: int, notify_clien
         if row.get("id") == item_id:
             p_clean = max(0, min(100, int(pct)))
             if row.get("ingest_state") != state or int(row.get("ingest_progress") or 0) != p_clean:
-                row["ingest_state"] = state
-                row["ingest_progress"] = p_clean
+                row["ingest_state"], row["ingest_progress"] = state, p_clean
                 changed = True
             break
     if changed:
@@ -1539,9 +1348,7 @@ def trigger_prewarm(item: dict):
     if item.get("source_type", "telegram") != "telegram" or ACTIVE_STREAMS_COUNT > 0:
         return
     item_id = item["id"]
-    if item_id in prewarm_tasks:
-        return
-    if block_path(item_id, 0).exists() and item.get("probed") and int(item.get("duration") or 0) >= 30:
+    if item_id in prewarm_tasks or (block_path(item_id, 0).exists() and item.get("probed") and int(item.get("duration") or 0) >= 30):
         return
     prewarm_tasks[item_id] = asyncio.create_task(prewarm_head_tail(item))
 
@@ -1569,10 +1376,7 @@ def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
 # DIRECT HTTP/HTTPS LINK INGEST + SMART <= 2GB TELEGRAM AUTO-STORE
 # =============================================================================
 def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "*/*", "Range": "bytes=0-1023",
-    }
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*", "Range": "bytes=0-1023"}
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=12) as resp:
             code = getattr(resp, "status", 200)
@@ -1581,8 +1385,7 @@ def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
             ctype = str(resp.headers.get("Content-Type") or "").lower()
             if "text/html" in ctype or "application/json" in ctype:
                 return False, "Link points to a webpage, not a direct video download link.", {}
-            cr = str(resp.headers.get("Content-Range") or "")
-            cl = str(resp.headers.get("Content-Length") or "")
+            cr, cl = str(resp.headers.get("Content-Range") or ""), str(resp.headers.get("Content-Length") or "")
             total_size = 0
             if "/" in cr:
                 try:
@@ -1591,22 +1394,19 @@ def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
                     pass
             if total_size <= 0 and cl.isdigit():
                 total_size = int(cl)
-            cd = str(resp.headers.get("Content-Disposition") or "")
-            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';\r\n]+)', cd, re.IGNORECASE)
+            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';\r\n]+)', str(resp.headers.get("Content-Disposition") or ""), re.IGNORECASE)
             fname = unquote(m_fn.group(1)).strip() if m_fn else ""
             if not fname:
                 path_name = unquote(Path(urlparse(url).path).name).strip()
                 if path_name and "." in path_name:
                     fname = path_name
-            if not fname:
-                fname = f"Movie_{int(time.time())}.mp4"
+            fname = fname or f"Movie_{int(time.time())}.mp4"
             if not fname.lower().endswith(VIDEO_EXTS):
                 fname += ".mp4"
             final_url = resp.geturl() or url
             mime = ctype.split(";")[0].strip() if ctype.startswith("video/") else "video/mp4"
     except Exception as exc:
         return False, f"Cannot reach link: {exc}", {}
-
     raw_probe = run_ffprobe_target_sync(final_url)
     parsed = parse_ffprobe_data(raw_probe, total_size, fname) if raw_probe else None
     if not parsed or parsed.get("status") != "working":
@@ -1615,10 +1415,7 @@ def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
 
 
 def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "*/*",
-    })
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=25) as resp, open(dest_path, "wb") as out_f:
         total = int(resp.headers.get("Content-Length") or state_ref.get("total_size") or 0)
         if total > 0:
@@ -1673,15 +1470,11 @@ async def upload_and_hotswap_to_telegram(item_id, job_id, file_path, title, dura
         duration=max(0, int(duration)), width=max(0, int(width)), height=max(0, int(height)),
         supports_streaming=True, progress=on_upload_progress,
     )
-    items = get_library_items()
-    swapped_pos = 0
+    items, swapped_pos = get_library_items(), 0
     for idx, row in enumerate(items, start=1):
         if row.get("id") == item_id:
-            row["source_type"] = "telegram"
-            row["ingest_state"] = ""
-            row["ingest_progress"] = 0
-            row["chat_id"] = sent_msg.chat.id
-            row["message_id"] = sent_msg.id
+            row["source_type"], row["ingest_state"], row["ingest_progress"] = "telegram", "", 0
+            row["chat_id"], row["message_id"] = sent_msg.chat.id, sent_msg.id
             row["file_size"] = total_sz or row.get("file_size") or 0
             row.pop("source_url", None)
             swapped_pos = idx
@@ -1709,8 +1502,7 @@ async def run_http_ingest_worker(item_id, job_id, url, title, total_size, durati
                 if state_ref.get("cancelled"):
                     dl_task.cancel()
                     return
-                done = int(state_ref.get("downloaded") or 0)
-                tot = int(state_ref.get("total_size") or total_size or 0)
+                done, tot = int(state_ref.get("downloaded") or 0), int(state_ref.get("total_size") or total_size or 0)
                 overall_pct = min(50, (int((done * 100) / tot) if tot > 0 else 25) // 2)
                 if abs(overall_pct - last_bcast) >= 6:
                     last_bcast = overall_pct
@@ -1759,14 +1551,11 @@ async def handle_direct_link_add(msg: Message, url: str):
     item_id = f"ing_{job_id}"
     item = {
         "id": item_id, "source_type": "http", "source_url": final_url,
-        "ingest_state": "storing" if should_store else "direct",
-        "ingest_progress": 1 if should_store else 0,
+        "ingest_state": "storing" if should_store else "direct", "ingest_progress": 1 if should_store else 0,
         "title": title, "mime_type": meta["mime_type"], "file_size": total_size,
-        "duration": int(parsed.get("duration") or 0),
-        "width": int(parsed.get("width") or 0), "height": int(parsed.get("height") or 0),
+        "duration": int(parsed.get("duration") or 0), "width": int(parsed.get("width") or 0), "height": int(parsed.get("height") or 0),
         "quality": detect_quality(title, int(parsed.get("width") or 0), int(parsed.get("height") or 0)),
-        "audio_codec": parsed.get("audio_codec", ""),
-        "audio_channels": int(parsed.get("audio_channels") or 0),
+        "audio_codec": parsed.get("audio_codec", ""), "audio_channels": int(parsed.get("audio_channels") or 0),
         "compat_audio": bool(parsed.get("compat_audio", False)),
         "audio_tracks": parsed.get("audio_tracks", []), "default_audio_idx": int(parsed.get("default_audio_idx", 0)),
         "subtitles": parsed.get("subtitles", []), "probed": True, "status": "working", "added_at": int(time.time()),
@@ -1774,10 +1563,7 @@ async def handle_direct_link_add(msg: Message, url: str):
     _, pos, _ = save_media_to_queue(item)
     if should_store:
         state_ref = {"cancelled": False, "downloaded": 0, "total_size": total_size}
-        state_ref["task"] = asyncio.create_task(
-            run_http_ingest_worker(item_id, job_id, final_url, title, total_size, int(parsed.get("duration") or 0),
-                                   int(parsed.get("width") or 0), int(parsed.get("height") or 0), msg.chat.id, status_msg, state_ref)
-        )
+        state_ref["task"] = asyncio.create_task(run_http_ingest_worker(item_id, job_id, final_url, title, total_size, int(parsed.get("duration") or 0), int(parsed.get("width") or 0), int(parsed.get("height") or 0), msg.chat.id, status_msg, state_ref))
         ingest_jobs[job_id] = state_ref
         await safe_edit_message(status_msg, build_ingest_table_html(title, total_size, f"Added #{pos} · Downloading", 1))
     else:
@@ -1788,16 +1574,11 @@ async def handle_direct_link_add(msg: Message, url: str):
 # /status — INSTANT REAL-TIME SYSTEM STATUS
 # =============================================================================
 async def build_status_html() -> str:
-    devices = get_devices_ordered()
-    dev_total = len(devices)
+    devices, chans, yp_items = get_devices_ordered(), get_channels_sorted(), get_library_items()
     dev_online = sum(1 for d in devices if d.get("is_online"))
-    dev_live = sum(1 for d in devices if d.get("is_online") and d.get("activity") == "live")
-    dev_yplay = sum(1 for d in devices if d.get("is_online") and d.get("activity") == "yplay")
-    chans = get_channels_sorted()
     ch_working = sum(1 for c in chans if c.get("status") == "online")
     ch_offline = len(chans) - ch_working
     ch_monitored = ch_offline if (dev_online > 0 and not SYSTEM_STOPPED) else 0
-    yp_items = get_library_items()
     yp_working = sum(1 for m in yp_items if m.get("status") != "error")
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys = await asyncio.to_thread(get_sys_stats)
@@ -1807,9 +1588,10 @@ async def build_status_html() -> str:
         "<b>📊 YStream Complete System Status</b>", f"Updated: <code>{fmt_clock_now()}</code>\n",
         "<b>A. Device Statistics</b>",
         "<pre>" + html.escape("\n".join([
-            f"Total Devices         : {dev_total}", f"Currently Live (🟢)   : {dev_online}",
-            f"Currently Offline     : {dev_total - dev_online}", f"Watching Live TV (📺) : {dev_live}",
-            f"Watching YPlay (🎬)   : {dev_yplay}",
+            f"Total Devices         : {len(devices)}", f"Currently Live (🟢)   : {dev_online}",
+            f"Currently Offline     : {len(devices) - dev_online}",
+            f"Watching Live TV (📺) : {sum(1 for d in devices if d.get('is_online') and d.get('activity') == 'live')}",
+            f"Watching YPlay (🎬)   : {sum(1 for d in devices if d.get('is_online') and d.get('activity') == 'yplay')}",
         ])) + "</pre>\n",
         "<b>B. Live TV Statistics</b>",
         "<pre>" + html.escape("\n".join([
@@ -1843,21 +1625,18 @@ async def build_status_html() -> str:
 # =============================================================================
 @tg_client.on_message(filters.private & filters.command("start"))
 async def cmd_start(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     await msg.reply_text(
         f"<b>YStream Bot Active</b>\nSystem State: <code>{'SYSTEM SHUTDOWN (send /resume)' if SYSTEM_STOPPED else 'ACTIVE'}</code>\n\n"
-        f"• /YStream — Manage Live TV channels\n• /YPlay — Manage YPlay movies & files\n"
-        f"• /device — View live & past devices\n• /status — Complete system status",
+        f"• /YStream — Manage Live TV channels\n• /YPlay — Manage YPlay movies & files\n• /device — View live & past devices\n• /status — Complete system status",
         parse_mode=enums.ParseMode.HTML,
     )
 
 
 @tg_client.on_message(filters.private & filters.command("ystream"))
 async def cmd_ystream(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     txt, kb = build_ystream_dashboard()
     await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1865,8 +1644,7 @@ async def cmd_ystream(_, msg: Message):
 
 @tg_client.on_message(filters.private & filters.command("yplay"))
 async def cmd_yplay(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     txt, kb = build_yplay_dashboard()
     await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1874,8 +1652,7 @@ async def cmd_yplay(_, msg: Message):
 
 @tg_client.on_message(filters.private & filters.command("device"))
 async def cmd_device(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     txt, kb = build_device_dashboard_text()
     await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=kb)
@@ -1883,17 +1660,14 @@ async def cmd_device(_, msg: Message):
 
 @tg_client.on_message(filters.private & filters.command("status"))
 async def cmd_status(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
-    txt = await build_status_html()
-    await msg.reply_text(txt, parse_mode=enums.ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="st:refresh")]]))
+    await msg.reply_text(await build_status_html(), parse_mode=enums.ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="st:refresh")]]))
 
 
 @tg_client.on_message(filters.private & filters.command("shutdown"))
 async def cmd_shutdown(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     set_system_stopped(True)
     asyncio.create_task(kill_all_play_procs())
@@ -1902,8 +1676,7 @@ async def cmd_shutdown(_, msg: Message):
 
 @tg_client.on_message(filters.private & filters.command(["resume", "poweron"]))
 async def cmd_resume(_, msg: Message):
-    if not authorize_user(msg.from_user, allow_claim=True):
-        return
+    if not authorize_user(msg.from_user, allow_claim=True): return
     bot_dialog_state.pop(int(msg.from_user.id), None)
     set_system_stopped(False)
     await msg.reply_text("<b>System Resumed.</b>\nPlayback restored immediately on TV & Browser.", parse_mode=enums.ParseMode.HTML)
@@ -1912,28 +1685,24 @@ async def cmd_resume(_, msg: Message):
 async def flush_bulk_yplay_upload(uid: int):
     await asyncio.sleep(1.2)
     bundle = bulk_upload_buffers.pop(uid, None)
-    if not bundle:
-        return
+    if not bundle: return
     added_records, chat_id = bundle.get("added") or [], bundle.get("chat_id")
-    if not added_records or not chat_id:
-        return
+    if not added_records or not chat_id: return
     if len(added_records) == 1:
         pos, item = added_records[0]
         await tg_client.send_message(chat_id, f"<pre>{html.escape(format_yplay_table_rows([item], start_num=pos))}</pre>\n\n✅ File successfully added at position <code>{pos}</code> in YPlay.", parse_mode=enums.ParseMode.HTML)
     else:
         lines = ["No.  File Title", "----------------------------------------------"]
         for pos, item in added_records:
-            q_str = detect_quality(item.get("title", ""), int(item.get("width") or 0), int(item.get("height") or 0))
             lines.append(f"{str(pos).ljust(4)} {truncate_text(item.get('title') or 'Untitled', 34)}")
-            lines.append(f"     {q_str} · 1Lang · 🟢")
+            lines.append(f"     {detect_quality(item.get('title', ''), int(item.get('width') or 0), int(item.get('height') or 0))} · 1Lang · 🟢")
         await tg_client.send_message(chat_id, f"✅ <b>{len(added_records)} files successfully added to YPlay:</b>\n<pre>{html.escape(chr(10).join(lines))}</pre>", parse_mode=enums.ParseMode.HTML)
 
 
 @tg_client.on_message(filters.private & ~filters.command(["start", "ystream", "yplay", "device", "status", "shutdown", "resume", "poweron"]))
 async def on_interactive_input(_, msg: Message):
     try:
-        if not authorize_user(msg.from_user, allow_claim=True):
-            return
+        if not authorize_user(msg.from_user, allow_claim=True): return
         uid = int(msg.from_user.id)
         st = bot_dialog_state.get(uid)
         mode = st.get("mode") if isinstance(st, dict) else None
@@ -1942,7 +1711,7 @@ async def on_interactive_input(_, msg: Message):
                 await msg.reply_text("⚠️ <b>Upload Blocked</b>\nFiles shared directly are not added to YPlay.\nPlease open /YPlay and tap <b>➕ Add</b> first.", parse_mode=enums.ParseMode.HTML)
                 return
             if not is_video_msg(msg):
-                await msg.reply_text("❌ <b>Unsupported File Format</b>\nSend a video file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>) or a Direct HTTP/HTTPS download link.", parse_mode=enums.ParseMode.HTML)
+                await msg.reply_text("❌ <b>Unsupported File Format</b>\nSend a video file (<code>.mp4</code>, <code>.mkv</code>, etc.) or a Direct HTTP/HTTPS download link.", parse_mode=enums.ParseMode.HTML)
                 return
             info = get_media_info(msg)
             if not info:
@@ -1951,13 +1720,10 @@ async def on_interactive_input(_, msg: Message):
             _, pos, saved_item = save_media_to_queue(info)
             entry = bulk_upload_buffers.setdefault(uid, {"chat_id": msg.chat.id, "added": [], "task": None})
             entry["added"].append((pos, saved_item))
-            if entry.get("task") and not entry["task"].done():
-                entry["task"].cancel()
+            if entry.get("task") and not entry["task"].done(): entry["task"].cancel()
             entry["task"] = asyncio.create_task(flush_bulk_yplay_upload(uid))
             return
-
-        if not mode or not msg.text:
-            return
+        if not mode or not msg.text: return
         text = msg.text.strip()
 
         if mode == "yp_add":
@@ -1971,56 +1737,40 @@ async def on_interactive_input(_, msg: Message):
         if mode == "ys_add":
             ok, err_msg, parsed = validate_channel_lines(text)
             if not ok or not parsed:
-                await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML); return
             name, url, logo, kid, key = parsed
             chans = get_channels_sorted()
             if any(c.get("name", "").strip().lower() == name.lower() or c.get("url", "").strip() == url for c in chans):
-                await msg.reply_text("⚠️ <b>Duplicate Channel</b>\nThis channel name or stream link already exists in /YStream.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text("⚠️ <b>Duplicate Channel</b>\nThis channel name or link already exists.", parse_mode=enums.ParseMode.HTML); return
             next_num = max([int(c.get("num") or 0) for c in chans], default=0) + 1
             new_ch = make_channel_obj(next_num, name, url, logo, kid, key)
             is_working = (await asyncio.to_thread(probe_stream_url_sync, url, bool(kid and key))) == "online"
-            new_ch["status"] = "online" if is_working else "offline"
-            new_ch["client_failed"] = not is_working
-            new_ch["failed_at"] = 0 if is_working else int(time.time())
-            chans.append(new_ch)
-            write_json(CHANNELS_FILE, chans)
-            broadcast_event("channels")
-            bot_dialog_state.pop(uid, None)
+            new_ch["status"], new_ch["client_failed"], new_ch["failed_at"] = ("online" if is_working else "offline"), (not is_working), (0 if is_working else int(time.time()))
+            chans.append(new_ch); write_json(CHANNELS_FILE, chans); broadcast_event("channels"); bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_ystream_dashboard()
-            note = f"✅ <b>Channel #{next_num} ({html.escape(name)}) added (🟢 Working)!</b>" if is_working else f"⚠️ <b>Channel #{next_num} ({html.escape(name)}) added as 🔴 Offline</b>."
-            await msg.reply_text(f"{note}\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
+            await msg.reply_text(f"{'✅' if is_working else '⚠️'} <b>Channel #{next_num} ({html.escape(name)}) added ({'🟢 Working' if is_working else '🔴 Offline'})!</b>\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
             return
 
         if mode == "ys_remove":
             tokens = [t for t in re.split(r"[\s,]+", text) if t]
             if not tokens or any(not t.isdigit() for t in tokens):
-                await msg.reply_text("❌ <b>Invalid Channel Number</b>\nSend a valid number (e.g. <code>1</code>) or multiple (e.g. <code>1 2 4</code>).", parse_mode=enums.ParseMode.HTML)
-                return
-            nums = list(dict.fromkeys(int(t) for t in tokens))
-            chans = get_channels_sorted()
-            existing = {int(c.get("num") or 0) for c in chans}
-            missing = [n for n in nums if n not in existing]
+                await msg.reply_text("❌ <b>Invalid Channel Number</b>\nSend e.g. <code>1</code> or <code>1 2 4</code>.", parse_mode=enums.ParseMode.HTML); return
+            nums, chans = list(dict.fromkeys(int(t) for t in tokens)), get_channels_sorted()
+            missing = [n for n in nums if n not in {int(c.get("num") or 0) for c in chans}]
             if missing:
-                await msg.reply_text(f"❌ <b>Channel Not Found:</b> <code>{', '.join(map(str, missing))}</code>", parse_mode=enums.ParseMode.HTML)
-                return
-            write_json(CHANNELS_FILE, [c for c in chans if int(c.get("num") or 0) not in set(nums)])
-            broadcast_event("channels")
-            bot_dialog_state.pop(uid, None)
+                await msg.reply_text(f"❌ <b>Channel Not Found:</b> <code>{', '.join(map(str, missing))}</code>", parse_mode=enums.ParseMode.HTML); return
+            write_json(CHANNELS_FILE, [c for c in chans if int(c.get("num") or 0) not in set(nums)]); broadcast_event("channels"); bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_ystream_dashboard()
             await msg.reply_text(f"✅ <b>Removed channel(s):</b> <code>{', '.join(map(str, nums))}</code>\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
             return
 
         if mode == "ys_edit_num":
             if not text.isdigit():
-                await msg.reply_text("❌ Enter a valid channel number.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text("❌ Enter a valid channel number.", parse_mode=enums.ParseMode.HTML); return
             target_num = int(text)
             ch = next((c for c in get_channels_sorted() if int(c.get("num") or 0) == target_num), None)
             if not ch:
-                await msg.reply_text(f"❌ Channel <code>{target_num}</code> does not exist.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text(f"❌ Channel <code>{target_num}</code> does not exist.", parse_mode=enums.ParseMode.HTML); return
             bot_dialog_state[uid] = {"mode": "ys_edit_data", "num": target_num}
             cur_block = f"{ch.get('name')}\n{ch.get('url')}\n{ch.get('logo')}" + (f"\n{ch.get('kid')}\n{ch.get('key')}" if ch.get("kid") and ch.get("key") else "")
             await msg.reply_text(f"<b>Editing Channel #{target_num}</b>\n<pre>{html.escape(cur_block)}</pre>\n\nSend updated details (3 or 5 lines):", parse_mode=enums.ParseMode.HTML)
@@ -2030,31 +1780,21 @@ async def on_interactive_input(_, msg: Message):
             target_num = int(st.get("num") or 0)
             ok, err_msg, parsed = validate_channel_lines(text)
             if not ok or not parsed:
-                await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML); return
             name, url, logo, kid, key = parsed
             chans = get_channels_sorted()
             ch = next((c for c in chans if int(c.get("num") or 0) == target_num), None)
             if not ch:
-                bot_dialog_state.pop(uid, None)
-                await msg.reply_text("❌ Channel no longer exists.", parse_mode=enums.ParseMode.HTML)
-                return
+                bot_dialog_state.pop(uid, None); await msg.reply_text("❌ Channel no longer exists.", parse_mode=enums.ParseMode.HTML); return
             has_keys = bool(kid and key)
             ch["name"], ch["url"], ch["logo"] = name, url, logo
             ch["type"] = "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls")
             ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
-            if has_keys:
-                ch["kid"], ch["key"] = kid, key
-            else:
-                ch.pop("kid", None)
-                ch.pop("key", None)
+            if has_keys: ch["kid"], ch["key"] = kid, key
+            else: ch.pop("kid", None); ch.pop("key", None)
             is_working = (await asyncio.to_thread(probe_stream_url_sync, url, has_keys)) == "online"
-            ch["status"] = "online" if is_working else "offline"
-            ch["client_failed"] = not is_working
-            ch["failed_at"] = 0 if is_working else int(time.time())
-            write_json(CHANNELS_FILE, chans)
-            broadcast_event("channels")
-            bot_dialog_state.pop(uid, None)
+            ch["status"], ch["client_failed"], ch["failed_at"] = ("online" if is_working else "offline"), (not is_working), (0 if is_working else int(time.time()))
+            write_json(CHANNELS_FILE, chans); broadcast_event("channels"); bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_ystream_dashboard()
             await msg.reply_text(f"{'✅' if is_working else '⚠️'} <b>Channel #{target_num} updated ({'🟢 Working' if is_working else '🔴 Offline'})!</b>\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
             return
@@ -2062,14 +1802,11 @@ async def on_interactive_input(_, msg: Message):
         if mode == "yp_remove":
             tokens = [t for t in re.split(r"[\s,]+", text) if t]
             if not tokens or any(not t.isdigit() for t in tokens):
-                await msg.reply_text("❌ <b>Invalid File Number</b>\nSend a valid number (e.g. <code>1</code>) or multiple (e.g. <code>1 2 4</code>).", parse_mode=enums.ParseMode.HTML)
-                return
-            nums = list(dict.fromkeys(int(t) for t in tokens))
-            items = get_library_items()
+                await msg.reply_text("❌ <b>Invalid File Number</b>\nSend e.g. <code>1</code> or <code>1 2 4</code>.", parse_mode=enums.ParseMode.HTML); return
+            nums, items = list(dict.fromkeys(int(t) for t in tokens)), get_library_items()
             invalid = [n for n in nums if n < 1 or n > len(items)]
             if invalid:
-                await msg.reply_text(f"❌ <b>File Number Not Found:</b> <code>{', '.join(map(str, invalid))}</code>", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text(f"❌ <b>File Number Not Found:</b> <code>{', '.join(map(str, invalid))}</code>", parse_mode=enums.ParseMode.HTML); return
             remove_set = set(nums)
             kept = [row for idx, row in enumerate(items, start=1) if idx not in remove_set]
             removed_rows = [row for idx, row in enumerate(items, start=1) if idx in remove_set]
@@ -2078,33 +1815,25 @@ async def on_interactive_input(_, msg: Message):
             remove_item_from_all_device_progress(removed_ids)
             for row in removed_rows:
                 rid = row["id"]
-                msg_cache.pop(rid, None)
-                purge_item_mem_cache(rid)
+                msg_cache.pop(rid, None); purge_item_mem_cache(rid)
                 t = prewarm_tasks.pop(rid, None)
-                if t and not t.done():
-                    t.cancel()
-                if rid.startswith("ing_"):
-                    cleanup_ingest_job(rid.replace("ing_", "", 1))
+                if t and not t.done(): t.cancel()
+                if rid.startswith("ing_"): cleanup_ingest_job(rid.replace("ing_", "", 1))
                 await asyncio.to_thread(delete_item_cache_sync, rid)
-            broadcast_event("library", {"removed_ids": removed_ids})
-            bot_dialog_state.pop(uid, None)
+            broadcast_event("library", {"removed_ids": removed_ids}); bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_yplay_dashboard()
             await msg.reply_text(f"✅ <b>Removed file(s) & renumbered YPlay list:</b>\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
             return
 
         if mode == "dev_info":
             if not text.isdigit():
-                await msg.reply_text("❌ Enter a valid device number.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text("❌ Enter a valid device number.", parse_mode=enums.ParseMode.HTML); return
             dev = next((d for d in get_devices_ordered() if d.get("num") == int(text)), None)
             if not dev:
-                await msg.reply_text(f"❌ Device <code>#{text}</code> not found.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text(f"❌ Device <code>#{text}</code> not found.", parse_mode=enums.ParseMode.HTML); return
             bot_dialog_state.pop(uid, None)
-            act = dev.get("activity") or "idle"
-            m_num = int(dev.get("media_num") or 0)
+            act, m_num, is_live_now = dev.get("activity") or "idle", int(dev.get("media_num") or 0), bool(dev.get("is_online"))
             act_label = (f"📺 Live TV (#{m_num})" if m_num > 0 else "📺 Live TV") if act == "live" else ((f"🎬 YPlay (#{m_num})" if m_num > 0 else "🎬 YPlay") if act == "yplay" else "💤 Idle")
-            is_live_now = bool(dev.get("is_online"))
             info_lines = [
                 f"Device Number  : #{dev.get('num')}", f"Device Name    : {dev.get('name')}",
                 f"Device Type    : {dev.get('device_type') or classify_device_type(dev.get('device_id', ''), dev.get('user_agent', ''))}",
@@ -2113,23 +1842,16 @@ async def on_interactive_input(_, msg: Message):
                 f"First Visited  : {fmt_ist_full(float(dev.get('created_at') or 0))}",
                 f"Last Active    : {fmt_ist_full(float(dev.get('last_seen') or 0))} ({fmt_ago(float(dev.get('last_seen') or 0))})",
             ]
-            await msg.reply_text(
-                f"<b>📱 Device Details</b>\n<pre>{html.escape(chr(10).join(info_lines))}</pre>", parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Remove from List", callback_data=f"dev:del_id:{dev.get('device_id')}")], [InlineKeyboardButton("⬅️ Back to Devices", callback_data="dev:refresh")]]),
-            )
+            await msg.reply_text(f"<b>📱 Device Details</b>\n<pre>{html.escape(chr(10).join(info_lines))}</pre>", parse_mode=enums.ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Remove from List", callback_data=f"dev:del_id:{dev.get('device_id')}")], [InlineKeyboardButton("⬅️ Back to Devices", callback_data="dev:refresh")]]))
             return
 
         if mode == "dev_remove":
             if not text.isdigit():
-                await msg.reply_text("❌ Enter a valid device number.", parse_mode=enums.ParseMode.HTML)
-                return
+                await msg.reply_text("❌ Enter a valid device number.", parse_mode=enums.ParseMode.HTML); return
             dev = next((d for d in get_devices_ordered() if d.get("num") == int(text)), None)
             if not dev:
-                await msg.reply_text(f"❌ Device <code>#{text}</code> not found.", parse_mode=enums.ParseMode.HTML)
-                return
-            DEVICES_MEM.pop(dev.get("device_id"), None)
-            flush_devices_to_disk(force=True)
-            bot_dialog_state.pop(uid, None)
+                await msg.reply_text(f"❌ Device <code>#{text}</code> not found.", parse_mode=enums.ParseMode.HTML); return
+            DEVICES_MEM.pop(dev.get("device_id"), None); flush_devices_to_disk(force=True); bot_dialog_state.pop(uid, None)
             dash_txt, dash_kb = build_device_dashboard_text()
             await msg.reply_text(f"🗑 <b>Removed {html.escape(dev.get('name') or 'Device')}</b>\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
     except Exception as exc:
@@ -2139,60 +1861,34 @@ async def on_interactive_input(_, msg: Message):
 @tg_client.on_callback_query()
 async def on_callback(_, cq: CallbackQuery):
     try:
-        if not authorize_user(cq.from_user, allow_claim=True):
-            return
+        if not authorize_user(cq.from_user, allow_claim=True): return
         uid, data = int(cq.from_user.id), str(cq.data or "")
         if data == "ys:refresh":
-            await cq.answer("Checking offline streams...")
-            bot_dialog_state.pop(uid, None)
-            await live_check_channels(manual_refresh=True)
-            await safe_edit_message(cq.message, *build_ystream_dashboard())
+            await cq.answer("Checking offline streams..."); bot_dialog_state.pop(uid, None); await live_check_channels(manual_refresh=True); await safe_edit_message(cq.message, *build_ystream_dashboard())
         elif data == "ys:add":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "ys_add"}
-            await cq.message.reply_text("<b>Add Live TV Channel</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\nOr <b>5 lines</b> for ClearKey DRM.", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "ys_add"}; await cq.message.reply_text("<b>Add Live TV Channel</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\nOr <b>5 lines</b> for ClearKey DRM.", parse_mode=enums.ParseMode.HTML)
         elif data == "ys:remove":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "ys_remove"}
-            await cq.message.reply_text("<b>Remove Live TV Channel(s)</b>\nEnter channel number(s) (e.g. <code>1</code> or <code>1 2 4</code>):", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "ys_remove"}; await cq.message.reply_text("<b>Remove Live TV Channel(s)</b>\nEnter channel number(s) (e.g. <code>1</code> or <code>1 2 4</code>):", parse_mode=enums.ParseMode.HTML)
         elif data == "ys:edit":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "ys_edit_num"}
-            await cq.message.reply_text("<b>Edit Live TV Channel</b>\nEnter the channel number:", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "ys_edit_num"}; await cq.message.reply_text("<b>Edit Live TV Channel</b>\nEnter the channel number:", parse_mode=enums.ParseMode.HTML)
         elif data == "yp:refresh":
-            await cq.answer("Checking links & refreshing YPlay...")
-            bot_dialog_state.pop(uid, None)
-            await check_expired_http_items(manual_refresh=True)
-            await safe_edit_message(cq.message, *build_yplay_dashboard())
+            await cq.answer("Checking links & refreshing YPlay..."); bot_dialog_state.pop(uid, None); await check_expired_http_items(manual_refresh=True); await safe_edit_message(cq.message, *build_yplay_dashboard())
         elif data == "yp:add":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "yp_add"}
-            await cq.message.reply_text("<b>Add to YPlay</b>\nSend a <b>video file</b> (<code>.mp4</code>, <code>.mkv</code>, etc.) or a <b>direct download link</b> (<code>https://...</code>).", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "yp_add"}; await cq.message.reply_text("<b>Add to YPlay</b>\nSend a <b>video file</b> (<code>.mp4</code>, <code>.mkv</code>, etc.) or a <b>direct download link</b> (<code>https://...</code>).", parse_mode=enums.ParseMode.HTML)
         elif data == "yp:remove":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "yp_remove"}
-            await cq.message.reply_text("<b>Remove File(s) from YPlay</b>\nEnter file number(s) (e.g. <code>1</code> or <code>1 2 4</code>):", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "yp_remove"}; await cq.message.reply_text("<b>Remove File(s) from YPlay</b>\nEnter file number(s) (e.g. <code>1</code> or <code>1 2 4</code>):", parse_mode=enums.ParseMode.HTML)
         elif data == "dev:refresh":
-            await cq.answer("Refreshing devices...")
-            bot_dialog_state.pop(uid, None)
-            await safe_edit_message(cq.message, *build_device_dashboard_text())
+            await cq.answer("Refreshing devices..."); bot_dialog_state.pop(uid, None); await safe_edit_message(cq.message, *build_device_dashboard_text())
         elif data == "dev:info_prompt":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "dev_info"}
-            await cq.message.reply_text("Enter the device number to inspect:", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "dev_info"}; await cq.message.reply_text("Enter the device number to inspect:", parse_mode=enums.ParseMode.HTML)
         elif data == "dev:remove_prompt":
-            await cq.answer()
-            bot_dialog_state[uid] = {"mode": "dev_remove"}
-            await cq.message.reply_text("Enter the device number to remove:", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); bot_dialog_state[uid] = {"mode": "dev_remove"}; await cq.message.reply_text("Enter the device number to remove:", parse_mode=enums.ParseMode.HTML)
         elif data.startswith("dev:del_id:"):
-            await cq.answer("Removed")
-            rec = DEVICES_MEM.pop(data.split(":", 2)[2], None)
-            flush_devices_to_disk(force=True)
+            await cq.answer("Removed"); rec = DEVICES_MEM.pop(data.split(":", 2)[2], None); flush_devices_to_disk(force=True)
             txt, kb = build_device_dashboard_text()
             await safe_edit_message(cq.message, f"🗑 <b>Removed {html.escape(str(rec.get('name') if isinstance(rec, dict) else 'Device'))}</b>\n\n{txt}", kb)
         elif data == "st:refresh":
-            await cq.answer("Refreshing status...")
-            await safe_edit_message(cq.message, await build_status_html(), InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="st:refresh")]]))
+            await cq.answer("Refreshing status..."); await safe_edit_message(cq.message, await build_status_html(), InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="st:refresh")]]))
     except Exception as exc:
         print(f"[Callback error] {exc}")
 
@@ -2206,12 +1902,9 @@ async def startup():
     await tg_client.start()
     try:
         await tg_client.set_bot_commands([
-            BotCommand("start", "Confirm bot status & menu"),
-            BotCommand("ystream", "Manage Live TV channels"),
-            BotCommand("yplay", "Manage YPlay movies & files"),
-            BotCommand("device", "View live & past devices"),
-            BotCommand("status", "Complete system status"),
-            BotCommand("shutdown", "Emergency system shutdown"),
+            BotCommand("start", "Confirm bot status & menu"), BotCommand("ystream", "Manage Live TV channels"),
+            BotCommand("yplay", "Manage YPlay movies & files"), BotCommand("device", "View live & past devices"),
+            BotCommand("status", "Complete system status"), BotCommand("shutdown", "Emergency system shutdown"),
             BotCommand("resume", "Resume system playback"),
         ])
     except Exception as exc:
@@ -2243,11 +1936,7 @@ async def preflight_handler():
 
 @app.get("/health")
 async def health():
-    tunnel = await asyncio.to_thread(get_active_tunnel_url, False)
-    return {
-        "status": "ok", "stopped": SYSTEM_STOPPED, "bot_connected": tg_client.is_connected,
-        "yplay_count": len(get_library_items()), "channel_count": len(get_channels_sorted()), "tunnel_url": tunnel,
-    }
+    return {"status": "ok", "stopped": SYSTEM_STOPPED, "bot_connected": tg_client.is_connected, "yplay_count": len(get_library_items()), "channel_count": len(get_channels_sorted()), "tunnel_url": await asyncio.to_thread(get_active_tunnel_url, False)}
 
 
 @app.get("/api/state")
@@ -2314,21 +2003,16 @@ async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
     prog_all = read_json(PROGRESS_FILE, {})
     dev_prog = prog_all.get(clean_did, {}) if (clean_did and isinstance(prog_all, dict)) else {}
-    if not isinstance(dev_prog, dict):
-        dev_prog = {}
-    items = get_library_items()
-    enriched, prewarmed_one = [], False
+    dev_prog = dev_prog if isinstance(dev_prog, dict) else {}
+    items, enriched, prewarmed_one = get_library_items(), [], False
     for idx, x in enumerate(items):
         row = dict(x)
-        stype = row.get("source_type", "telegram")
-        f_size, cur_dur = int(row.get("file_size") or 0), int(row.get("duration") or 0)
+        stype, f_size, cur_dur = row.get("source_type", "telegram"), int(row.get("file_size") or 0), int(row.get("duration") or 0)
         if not prewarmed_one and ACTIVE_STREAMS_COUNT == 0 and stype == "telegram" and (not row.get("probed") or (f_size > 20 * 1024 * 1024 and cur_dur < 30)):
             trigger_prewarm(row)
             prewarmed_one = True
-        row["index"], row["number"] = idx, idx + 1
-        row["source_type"] = stype
-        row["ingest_state"] = str(row.get("ingest_state") or "")
-        row["ingest_progress"] = int(row.get("ingest_progress") or 0)
+        row["index"], row["number"], row["source_type"] = idx, idx + 1, stype
+        row["ingest_state"], row["ingest_progress"] = str(row.get("ingest_state") or ""), int(row.get("ingest_progress") or 0)
         row["quality"] = detect_quality(row.get("title", ""), int(row.get("width") or 0), int(row.get("height") or 0))
         item_prog = dev_prog.get(str(row.get("id")), {})
         row["progress_sec"] = int(item_prog.get("position") or 0) if isinstance(item_prog, dict) else 0
@@ -2354,28 +2038,22 @@ async def yplay_save_progress(request: Request):
     try:
         raw_body = await request.body()
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-        if not isinstance(body, dict):
-            body = {}
+        body = body if isinstance(body, dict) else {}
     except Exception:
         body = {}
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(body.get("device_id") or request.query_params.get("device_id") or ""))[:64]
     item_id = str(body.get("id") or "")
     if len(clean_did) < 6 or not item_id:
         return {"ok": False}
-    pos = max(0, int(body.get("position") or 0))
-    explicit_seek, completed = bool(body.get("explicit_seek", False)), bool(body.get("completed", False))
+    pos, explicit_seek, completed = max(0, int(body.get("position") or 0)), bool(body.get("explicit_seek", False)), bool(body.get("completed", False))
     _, item = find_yplay_item(item_id)
     if not item:
         return {"ok": False}
     prog_all = read_json(PROGRESS_FILE, {})
-    if not isinstance(prog_all, dict):
-        prog_all = {}
-    dev_map = prog_all.get(clean_did)
-    if not isinstance(dev_map, dict):
-        dev_map = {}
+    prog_all = prog_all if isinstance(prog_all, dict) else {}
+    dev_map = prog_all.get(clean_did) if isinstance(prog_all.get(clean_did), dict) else {}
     prev_rec = dev_map.get(item_id, {})
-    prev = int(prev_rec.get("position") or 0) if isinstance(prev_rec, dict) else 0
-    dur = int(item.get("duration") or 0)
+    prev, dur = int(prev_rec.get("position") or 0) if isinstance(prev_rec, dict) else 0, int(item.get("duration") or 0)
     if completed and dur > 30 and pos >= dur - 20:
         dev_map[item_id] = {"position": 0, "updated_at": int(time.time())}
     elif explicit_seek:
@@ -2400,7 +2078,7 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (read1 64 KiB + immediate socket abort + RAM cache)
+    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (128 KiB reads, 2 MiB queue, zero wait_for churn)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -2409,10 +2087,8 @@ async def yplay_stream(item_ref: str, request: Request):
         if range_header and "=" in range_header:
             try:
                 s_part, e_part = range_header.strip().split("=", 1)[1].split("-", 1)
-                if s_part:
-                    start_byte = max(0, int(s_part))
-                if e_part and total_size > 0:
-                    end_byte = min(total_size - 1, int(e_part))
+                if s_part: start_byte = max(0, int(s_part))
+                if e_part and total_size > 0: end_byte = min(total_size - 1, int(e_part))
             except Exception:
                 raise HTTPException(status_code=416, detail="Invalid range")
         if total_size > 0 and start_byte > end_byte:
@@ -2468,32 +2144,53 @@ async def yplay_stream(item_ref: str, request: Request):
             status_code = 200
             headers.pop("Content-Range", None)
             cl = str(upstream_resp.headers.get("Content-Length") or "")
-            if cl.isdigit():
-                headers["Content-Length"] = cl
-            else:
-                headers.pop("Content-Length", None)
+            if cl.isdigit(): headers["Content-Length"] = cl
+            else: headers.pop("Content-Length", None)
 
         async def http_proxy_gen():
             global ACTIVE_STREAMS_COUNT
             ACTIVE_STREAMS_COUNT += 1
+            ACTIVE_ITEM_IDS[item_id] = ACTIVE_ITEM_IDS.get(item_id, 0) + 1
             stop_ev = threading.Event()
-            active_stop_events.add(stop_ev)
-            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=24)
+            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+            loop = asyncio.get_running_loop()
+
+            def _push_eof():
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except Exception:
+                        pass
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
+
+            def _cancel_stream():
+                stop_ev.set()
+                if upstream_resp is not None:
+                    try:
+                        loop.create_task(asyncio.to_thread(_force_abort_http_resp, upstream_resp))
+                    except Exception:
+                        pass
+                try:
+                    loop.call_soon_threadsafe(_push_eof)
+                except Exception:
+                    pass
+
+            active_stream_cancels.add(_cancel_stream)
             try:
                 for slc in cached_slices:
-                    if SYSTEM_STOPPED or await request.is_disconnected():
-                        if upstream_resp is not None:
-                            await asyncio.to_thread(_force_abort_http_resp, upstream_resp)
+                    if SYSTEM_STOPPED or stop_ev.is_set():
                         return
                     yield slc
                 if upstream_resp is None:
                     return
-                loop = asyncio.get_running_loop()
 
                 def _pump():
                     try:
                         while not stop_ev.is_set() and not SYSTEM_STOPPED:
-                            chunk = _read_http_fast(upstream_resp, STREAM_READ_SIZE)
+                            chunk = upstream_resp.read(HTTP_READ_SIZE)
                             if not chunk or stop_ev.is_set() or SYSTEM_STOPPED:
                                 break
                             fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
@@ -2505,7 +2202,7 @@ async def yplay_stream(item_ref: str, request: Request):
                                         pass
                                     return
                                 try:
-                                    fut.result(timeout=0.3)
+                                    fut.result(timeout=0.5)
                                     break
                                 except concurrent.futures.TimeoutError:
                                     continue
@@ -2515,32 +2212,25 @@ async def yplay_stream(item_ref: str, request: Request):
                         pass
                     finally:
                         _safe_close(upstream_resp)
-
-                        def _push_eof():
-                            if q.full():
-                                try:
-                                    q.get_nowait()
-                                except Exception:
-                                    pass
-                            try:
-                                q.put_nowait(None)
-                            except Exception:
-                                pass
-
                         try:
                             loop.call_soon_threadsafe(_push_eof)
                         except Exception:
                             pass
 
                 asyncio.create_task(asyncio.to_thread(_pump))
-                blk_idx, blk_buf = pos // CHUNK_SIZE, (bytearray() if (pos % CHUNK_SIZE) == 0 else None)
+                blk_idx = pos // CHUNK_SIZE
+                blk_buf = bytearray() if (pos % CHUNK_SIZE) == 0 else None
+                last_disc_check = time.monotonic()
+
                 while True:
-                    if SYSTEM_STOPPED or stop_ev.is_set() or await request.is_disconnected():
+                    if SYSTEM_STOPPED or stop_ev.is_set():
                         break
-                    try:
-                        blk = await asyncio.wait_for(q.get(), timeout=0.35)
-                    except asyncio.TimeoutError:
-                        continue
+                    now_m = time.monotonic()
+                    if (now_m - last_disc_check) >= 0.5:
+                        last_disc_check = now_m
+                        if await request.is_disconnected():
+                            break
+                    blk = await q.get()
                     if blk is None:
                         break
                     yield blk
@@ -2552,10 +2242,13 @@ async def yplay_stream(item_ref: str, request: Request):
                             blk_idx += 1
             finally:
                 stop_ev.set()
-                active_stop_events.discard(stop_ev)
+                active_stream_cancels.discard(_cancel_stream)
                 if upstream_resp is not None:
                     asyncio.create_task(asyncio.to_thread(_force_abort_http_resp, upstream_resp))
                 ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
+                cnt = ACTIVE_ITEM_IDS.get(item_id, 1) - 1
+                if cnt <= 0: ACTIVE_ITEM_IDS.pop(item_id, None)
+                else: ACTIVE_ITEM_IDS[item_id] = cnt
                 while not q.empty():
                     try:
                         q.get_nowait()
@@ -2577,10 +2270,8 @@ async def yplay_stream(item_ref: str, request: Request):
     if range_header and "=" in range_header:
         try:
             s_part, e_part = range_header.strip().split("=", 1)[1].split("-", 1)
-            if s_part:
-                start_byte = max(0, int(s_part))
-            if e_part:
-                end_byte = min(total_size - 1, int(e_part))
+            if s_part: start_byte = max(0, int(s_part))
+            if e_part: end_byte = min(total_size - 1, int(e_part))
         except Exception:
             raise HTTPException(status_code=416, detail="Invalid range")
     if start_byte > end_byte or start_byte >= total_size:
@@ -2597,6 +2288,7 @@ async def yplay_stream(item_ref: str, request: Request):
     async def continuous_gen():
         global ACTIVE_STREAMS_COUNT
         ACTIVE_STREAMS_COUNT += 1
+        ACTIVE_ITEM_IDS[item_id] = ACTIVE_ITEM_IDS.get(item_id, 0) + 1
         pos, retries = start_byte, 0
         try:
             while pos <= end_byte:
@@ -2623,13 +2315,11 @@ async def yplay_stream(item_ref: str, request: Request):
                             continue
                         chunk_end = cursor + chunk_len
                         if pos < chunk_end and pos <= end_byte:
-                            s_off = max(0, pos - cursor)
-                            e_off = min(chunk_len, end_byte - cursor + 1)
+                            s_off, e_off = max(0, pos - cursor), min(chunk_len, end_byte - cursor + 1)
                             if e_off > s_off:
                                 yield chunk[s_off:e_off]
                                 pos += (e_off - s_off)
-                                progressed = True
-                                retries = 0
+                                progressed, retries = True, 0
                         cursor = chunk_end
                         buf.extend(chunk)
                         while len(buf) >= CHUNK_SIZE:
@@ -2659,6 +2349,9 @@ async def yplay_stream(item_ref: str, request: Request):
             asyncio.create_task(asyncio.to_thread(prune_cache_sync, False))
         finally:
             ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
+            cnt = ACTIVE_ITEM_IDS.get(item_id, 1) - 1
+            if cnt <= 0: ACTIVE_ITEM_IDS.pop(item_id, None)
+            else: ACTIVE_ITEM_IDS[item_id] = cnt
 
     return StreamingResponse(continuous_gen(), status_code=status_code, headers=headers, media_type=mime)
 
@@ -2679,12 +2372,6 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
     is_transcode = q_clean in ("720", "480", "360")
     dev_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:48] or f"anon_{uuid.uuid4().hex[:8]}"
 
-    tracks = item.get("audio_tracks") or []
-    sel_track = next((tr for tr in tracks if isinstance(tr, dict) and int(tr.get("index", -1)) == audio_idx), None)
-    sel_codec = str((sel_track or {}).get("codec") or (item.get("audio_codec") if audio_idx == 0 else "") or "").lower()
-    sel_channels = int((sel_track or {}).get("channels") or (item.get("audio_channels") if audio_idx == 0 else 0) or 0)
-    can_copy_audio = bool(not is_transcode and sel_codec in MP4_COPY_AUDIO_CODECS and 0 < sel_channels <= 2)
-
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-probesize", "2M", "-analyzeduration", "2000000", "-fflags", "+nobuffer+genpts"]
     if seek_sec > 0.1:
         if not is_transcode:
@@ -2693,8 +2380,7 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
     cmd.extend(["-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}", "-map", "0:v:0", "-map", f"0:a:{audio_idx}?"])
     if is_transcode:
         h = int(q_clean)
-        rate = "1600k" if h == 720 else ("850k" if h == 480 else "480k")
-        buf = "3200k" if h == 720 else ("1700k" if h == 480 else "960k")
+        rate, buf = ("1600k", "3200k") if h == 720 else (("850k", "1700k") if h == 480 else ("480k", "960k"))
         cmd.extend([
             "-vf", f"scale=trunc(oh*a/16)*16:{h},format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
@@ -2703,12 +2389,9 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
     else:
         cmd.extend(["-c:v", "copy"])
 
-    if can_copy_audio:
-        cmd.extend(["-c:a", "copy"])
-    else:
-        cmd.extend(["-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000"])
-
+    # Always transcode audio to stereo AAC with async resampling for glitch-free fragmented MP4 A/V sync
     cmd.extend([
+        "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000",
         "-avoid_negative_ts", "make_zero", "-f", "mp4",
         "-movflags", "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets", "pipe:1",
     ])
@@ -2735,10 +2418,7 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
             while True:
                 if SYSTEM_STOPPED or await request.is_disconnected():
                     break
-                try:
-                    chunk = await asyncio.wait_for(proc.stdout.read(STREAM_READ_SIZE), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
+                chunk = await proc.stdout.read(FFMPEG_READ_SIZE)
                 if not chunk:
                     break
                 yield chunk
