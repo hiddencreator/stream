@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -55,7 +56,7 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB block
-STREAM_READ_SIZE = 262144  # 256 KiB pipe/HTTP read buffer
+STREAM_READ_SIZE = 65536  # 64 KiB low-latency read buffer
 MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB disk cap
 MAX_MEM_BLOCKS = 64  # 64 MiB hot RAM LRU cache
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024  # 2000 MiB (2 GB) Telegram Bot upload limit
@@ -66,8 +67,10 @@ CACHE_PRUNE_COOLDOWN = 60.0
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
-# Only force remux for containers browsers truly cannot play natively (NOT .mkv with AAC)
-REMUX_NEEDED_EXTS = (".avi", ".m2ts", ".flv", ".wmv")
+MP4_COPY_AUDIO_CODECS = {"aac", "mp3"}
+# Remux .mkv/.ts/.avi etc. to fragmented MP4 so Android TV / mobile start fast without cue stalling
+REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
+SURROUND_HINT_RE = re.compile(r"(?:ac3|dd5\.1|ddp|eac3|dts|truehd|atmos|5\.1|7\.1)", re.IGNORECASE)
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
 EXPIRED_HTTP_CODES = {401, 403, 404, 405, 410, 416, 451}
@@ -136,6 +139,7 @@ bulk_upload_buffers: dict[int, dict] = {}
 LAST_SYSTEM_UPDATE: float = time.time()
 LAST_CACHE_PRUNE: float = 0.0
 ACTIVE_STREAMS_COUNT: int = 0
+_TUNNEL_CACHE: dict = {"url": "", "checked_at": 0.0}
 
 
 def read_json(path: Path, default):
@@ -165,6 +169,17 @@ def is_valid_device_record(did: str, rec) -> bool:
     return float(rec.get("last_seen") or 0) > 0
 
 
+def item_requires_remux(title: str, audio_codec: str = "", audio_channels: int = 0) -> bool:
+    low = str(title or "").lower()
+    ac = str(audio_codec or "").lower()
+    return bool(
+        low.endswith(REMUX_NEEDED_EXTS)
+        or (ac and ac not in NATIVE_AUDIO_CODECS)
+        or int(audio_channels or 0) > 2
+        or bool(SURROUND_HINT_RE.search(low))
+    )
+
+
 def init_stores():
     existing = read_json(CHANNELS_FILE, None)
     if not existing or not isinstance(existing, list) or any(not isinstance(c, dict) or "num" not in c for c in existing):
@@ -189,22 +204,22 @@ def init_stores():
                 changed = True
                 continue
             stype = x.get("source_type", "telegram")
-            if stype == "telegram":
-                x.setdefault("source_type", "telegram")
-                if x.get("ingest_state") or x.get("ingest_progress"):
-                    x["ingest_state"] = ""
+            if stype in ("telegram", "http"):
+                if stype == "http" and not x.get("source_url"):
+                    changed = True
+                    continue
+                if stype == "telegram":
+                    x.setdefault("source_type", "telegram")
+                    if x.get("ingest_state") or x.get("ingest_progress"):
+                        x["ingest_state"] = ""
+                        x["ingest_progress"] = 0
+                        changed = True
+                else:
+                    x["ingest_state"] = "direct"
                     x["ingest_progress"] = 0
+                if item_requires_remux(x.get("title", ""), x.get("audio_codec", ""), int(x.get("audio_channels") or 0)) and not x.get("compat_audio"):
+                    x["compat_audio"] = True
                     changed = True
-                # Heal legacy .mkv entries that were wrongly forced to compat_audio=True despite native audio codec
-                ac = str(x.get("audio_codec") or "").lower()
-                title_low = str(x.get("title") or "").lower()
-                if ac in NATIVE_AUDIO_CODECS and not title_low.endswith(REMUX_NEEDED_EXTS) and x.get("compat_audio"):
-                    x["compat_audio"] = False
-                    changed = True
-                clean_lib.append(x)
-            elif stype == "http" and x.get("source_url"):
-                x["ingest_state"] = "direct"
-                x["ingest_progress"] = 0
                 clean_lib.append(x)
             else:
                 changed = True
@@ -326,19 +341,27 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
         print(f"[Notify owner error] {exc}")
 
 
-def get_active_tunnel_url() -> str:
+def get_active_tunnel_url(force: bool = False) -> str:
+    now = time.time()
+    if not force:
+        if _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 45.0:
+            return _TUNNEL_CACHE["url"]
+        if not _TUNNEL_CACHE["url"] and (now - _TUNNEL_CACHE["checked_at"]) < 5.0:
+            return ""
+    _TUNNEL_CACHE["checked_at"] = now
     for cmd in (
-        ["journalctl", "-u", "ystream-tunnel", "-n", "80", "--no-pager"],
-        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "80", "--no-pager"],
+        ["journalctl", "-u", "ystream-tunnel", "-n", "1000", "--no-pager"],
+        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "1000", "--no-pager"],
     ):
         try:
             out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3)
             matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", out)
             if matches:
+                _TUNNEL_CACHE["url"] = matches[-1]
                 return matches[-1]
         except Exception:
             pass
-    return ""
+    return _TUNNEL_CACHE["url"]
 
 
 def get_sys_stats() -> dict:
@@ -963,8 +986,6 @@ def get_media_info(msg: Message) -> Optional[dict]:
     duration = 0 if (size > 20 * 1024 * 1024 and raw_dur < 30) else raw_dur
     width = int(getattr(media, "width", 0) or 0)
     height = int(getattr(media, "height", 0) or 0)
-    low = title.lower()
-    needs_remux = low.endswith(REMUX_NEEDED_EXTS) or bool(re.search(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", low))
     return {
         "id": f"{msg.chat.id}_{msg.id}",
         "source_type": "telegram",
@@ -980,7 +1001,8 @@ def get_media_info(msg: Message) -> Optional[dict]:
         "height": height,
         "quality": detect_quality(title, width, height),
         "audio_codec": "",
-        "compat_audio": needs_remux,
+        "audio_channels": 0,
+        "compat_audio": item_requires_remux(title),
         "audio_tracks": [],
         "default_audio_idx": 0,
         "subtitles": [],
@@ -1175,7 +1197,7 @@ def prune_cache_sync(force: bool = False):
 
 
 # =============================================================================
-# DIRECT LINK EXPIRATION DETECTOR & INSTANT KICKOUT + BOT ALERT
+# DIRECT LINK EXPIRATION DETECTOR, FAST SOCKET ABORT & AUTO-KICKOUT
 # =============================================================================
 def _safe_close(obj):
     try:
@@ -1184,9 +1206,33 @@ def _safe_close(obj):
         pass
 
 
+def _force_abort_http_resp(resp):
+    """Shut down the underlying TCP socket immediately so blocked reads stop pulling bytes on seek/disconnect."""
+    try:
+        fp = getattr(resp, "fp", None)
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    _safe_close(resp)
+
+
+def _read_http_fast(resp, size: int = STREAM_READ_SIZE) -> bytes:
+    """Use read1() when available so HTTPResponse yields the first arriving packet without waiting to fill `size`."""
+    read1 = getattr(resp, "read1", None)
+    if callable(read1):
+        return read1(size)
+    return resp.read(size)
+
+
 def _open_http_upstream_sync(url: str, req_headers: dict):
     try:
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers=req_headers), timeout=20)
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=req_headers), timeout=12)
         code = getattr(resp, "status", 200)
         ctype = str(resp.headers.get("Content-Type") or "").lower()
         if code in EXPIRED_HTTP_CODES or code >= 500 or "text/html" in ctype or "application/json" in ctype:
@@ -1268,7 +1314,7 @@ def run_ffprobe_target_sync(target: str) -> Optional[dict]:
             "ffprobe", "-v", "error",
             "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
             "-analyzeduration", "8000000", "-probesize", "8000000",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=attached_pic",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,channels:stream_tags=language,title:stream_disposition=attached_pic",
             "-of", "json", target,
         ]
         return json.loads(subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=14))
@@ -1295,8 +1341,12 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
             continue
         tags = s.get("tags") if isinstance(s.get("tags"), dict) else {}
         codec = str(s.get("codec_name") or "").lower()
+        try:
+            channels = int(s.get("channels") or 0)
+        except Exception:
+            channels = 0
         label, is_tamil = resolve_lang_label(tags.get("language", ""), tags.get("title", ""), f"Audio {a_idx + 1}")
-        audio_tracks.append({"index": a_idx, "label": label, "codec": codec, "is_tamil": is_tamil})
+        audio_tracks.append({"index": a_idx, "label": label, "codec": codec, "channels": channels, "is_tamil": is_tamil})
         a_idx += 1
 
     default_audio_idx = next((tr["index"] for tr in audio_tracks if tr["is_tamil"]), 0)
@@ -1315,7 +1365,8 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
         s_idx += 1
 
     first_codec = audio_tracks[0]["codec"] if audio_tracks else ""
-    needs_remux = bool((first_codec and first_codec not in NATIVE_AUDIO_CODECS) or title_hint.lower().endswith(REMUX_NEEDED_EXTS))
+    first_channels = int(audio_tracks[0].get("channels") or 0) if audio_tracks else 0
+    needs_remux = item_requires_remux(title_hint, first_codec, first_channels)
     w, h = int(v_stream.get("width") or 0), int(v_stream.get("height") or 0)
     try:
         dur = int(float(fmt_info.get("duration") or 0))
@@ -1325,6 +1376,7 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
         dur = 0
     return {
         "audio_codec": first_codec,
+        "audio_channels": first_channels,
         "compat_audio": needs_remux,
         "audio_tracks": audio_tracks,
         "default_audio_idx": default_audio_idx,
@@ -1356,7 +1408,8 @@ def update_library_probe(item_id: str, info: dict):
             row["subtitles"] = info.get("subtitles", [])
             if info.get("audio_codec"):
                 row["audio_codec"] = info["audio_codec"]
-            # Allow fixing falsely locked compat_audio back to False when audio codec is native
+            if "audio_channels" in info:
+                row["audio_channels"] = int(info.get("audio_channels") or 0)
             row["compat_audio"] = bool(info.get("compat_audio", False))
             if info.get("width") and int(info["width"]) > int(row.get("width") or 0):
                 row["width"] = int(info["width"])
@@ -1572,7 +1625,7 @@ def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
             state_ref["total_size"] = total
         done = 0
         while not state_ref.get("cancelled"):
-            chunk = resp.read(STREAM_READ_SIZE)
+            chunk = resp.read(262144)
             if not chunk:
                 break
             out_f.write(chunk)
@@ -1712,7 +1765,9 @@ async def handle_direct_link_add(msg: Message, url: str):
         "duration": int(parsed.get("duration") or 0),
         "width": int(parsed.get("width") or 0), "height": int(parsed.get("height") or 0),
         "quality": detect_quality(title, int(parsed.get("width") or 0), int(parsed.get("height") or 0)),
-        "audio_codec": parsed.get("audio_codec", ""), "compat_audio": bool(parsed.get("compat_audio", False)),
+        "audio_codec": parsed.get("audio_codec", ""),
+        "audio_channels": int(parsed.get("audio_channels") or 0),
+        "compat_audio": bool(parsed.get("compat_audio", False)),
         "audio_tracks": parsed.get("audio_tracks", []), "default_audio_idx": int(parsed.get("default_audio_idx", 0)),
         "subtitles": parsed.get("subtitles", []), "probed": True, "status": "working", "added_at": int(time.time()),
     }
@@ -1746,7 +1801,7 @@ async def build_status_html() -> str:
     yp_working = sum(1 for m in yp_items if m.get("status") != "error")
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys = await asyncio.to_thread(get_sys_stats)
-    tunnel = await asyncio.to_thread(get_active_tunnel_url)
+    tunnel = await asyncio.to_thread(get_active_tunnel_url, False)
     monitor_status = "Suspended (Shutdown)" if SYSTEM_STOPPED else (f"Active ({ch_monitored} offline)" if ch_monitored > 0 else "Idle (Zero-Load)")
     sections = [
         "<b>📊 YStream Complete System Status</b>", f"Updated: <code>{fmt_clock_now()}</code>\n",
@@ -2188,7 +2243,7 @@ async def preflight_handler():
 
 @app.get("/health")
 async def health():
-    tunnel = await asyncio.to_thread(get_active_tunnel_url)
+    tunnel = await asyncio.to_thread(get_active_tunnel_url, False)
     return {
         "status": "ok", "stopped": SYSTEM_STOPPED, "bot_connected": tg_client.is_connected,
         "yplay_count": len(get_library_items()), "channel_count": len(get_channels_sorted()), "tunnel_url": tunnel,
@@ -2345,7 +2400,7 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (256 KiB buffer + RAM cache)
+    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (read1 64 KiB + immediate socket abort + RAM cache)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -2423,12 +2478,12 @@ async def yplay_stream(item_ref: str, request: Request):
             ACTIVE_STREAMS_COUNT += 1
             stop_ev = threading.Event()
             active_stop_events.add(stop_ev)
-            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=24)
             try:
                 for slc in cached_slices:
                     if SYSTEM_STOPPED or await request.is_disconnected():
                         if upstream_resp is not None:
-                            await asyncio.to_thread(_safe_close, upstream_resp)
+                            await asyncio.to_thread(_force_abort_http_resp, upstream_resp)
                         return
                     yield slc
                 if upstream_resp is None:
@@ -2438,7 +2493,7 @@ async def yplay_stream(item_ref: str, request: Request):
                 def _pump():
                     try:
                         while not stop_ev.is_set() and not SYSTEM_STOPPED:
-                            chunk = upstream_resp.read(STREAM_READ_SIZE)
+                            chunk = _read_http_fast(upstream_resp, STREAM_READ_SIZE)
                             if not chunk or stop_ev.is_set() or SYSTEM_STOPPED:
                                 break
                             fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
@@ -2450,7 +2505,7 @@ async def yplay_stream(item_ref: str, request: Request):
                                         pass
                                     return
                                 try:
-                                    fut.result(timeout=0.4)
+                                    fut.result(timeout=0.3)
                                     break
                                 except concurrent.futures.TimeoutError:
                                     continue
@@ -2483,7 +2538,7 @@ async def yplay_stream(item_ref: str, request: Request):
                     if SYSTEM_STOPPED or stop_ev.is_set() or await request.is_disconnected():
                         break
                     try:
-                        blk = await asyncio.wait_for(q.get(), timeout=1.0)
+                        blk = await asyncio.wait_for(q.get(), timeout=0.35)
                     except asyncio.TimeoutError:
                         continue
                     if blk is None:
@@ -2498,6 +2553,8 @@ async def yplay_stream(item_ref: str, request: Request):
             finally:
                 stop_ev.set()
                 active_stop_events.discard(stop_ev)
+                if upstream_resp is not None:
+                    asyncio.create_task(asyncio.to_thread(_force_abort_http_resp, upstream_resp))
                 ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
                 while not q.empty():
                     try:
@@ -2622,6 +2679,12 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
     is_transcode = q_clean in ("720", "480", "360")
     dev_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:48] or f"anon_{uuid.uuid4().hex[:8]}"
 
+    tracks = item.get("audio_tracks") or []
+    sel_track = next((tr for tr in tracks if isinstance(tr, dict) and int(tr.get("index", -1)) == audio_idx), None)
+    sel_codec = str((sel_track or {}).get("codec") or (item.get("audio_codec") if audio_idx == 0 else "") or "").lower()
+    sel_channels = int((sel_track or {}).get("channels") or (item.get("audio_channels") if audio_idx == 0 else 0) or 0)
+    can_copy_audio = bool(not is_transcode and sel_codec in MP4_COPY_AUDIO_CODECS and 0 < sel_channels <= 2)
+
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-probesize", "2M", "-analyzeduration", "2000000", "-fflags", "+nobuffer+genpts"]
     if seek_sec > 0.1:
         if not is_transcode:
@@ -2639,8 +2702,13 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
         ])
     else:
         cmd.extend(["-c:v", "copy"])
+
+    if can_copy_audio:
+        cmd.extend(["-c:a", "copy"])
+    else:
+        cmd.extend(["-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000"])
+
     cmd.extend([
-        "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000",
         "-avoid_negative_ts", "make_zero", "-f", "mp4",
         "-movflags", "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets", "pipe:1",
     ])
@@ -2668,7 +2736,7 @@ async def yplay_play_stream(item_ref: str, request: Request, t: float = 0.0, q: 
                 if SYSTEM_STOPPED or await request.is_disconnected():
                     break
                 try:
-                    chunk = await asyncio.wait_for(proc.stdout.read(STREAM_READ_SIZE), timeout=1.0)
+                    chunk = await asyncio.wait_for(proc.stdout.read(STREAM_READ_SIZE), timeout=0.5)
                 except asyncio.TimeoutError:
                     continue
                 if not chunk:
