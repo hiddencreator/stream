@@ -1405,7 +1405,7 @@
 <body>
   <div class="stage" id="stage" tabindex="-1">
     <div id="videoClip" class="video-clip">
-      <video id="video" class="mode-fit" tabindex="-1" playsinline preload="auto"></video>
+      <video id="video" class="mode-fit" tabindex="-1" autoplay muted playsinline preload="auto"></video>
     </div>
 
     <!-- Idle YPlay screen with Playlist recovery button -->
@@ -1903,6 +1903,9 @@
     let hls = null;
     let shakaPlayer = null;
     let playSessionId = 0;
+    let isBooting = true;
+    let hasUserGesture = false;
+    let soundHintShown = false;
     let launchOpen = false;
     let launchFocusSide = "live";
     let offlineOpen = false;
@@ -1930,6 +1933,7 @@
     let zapDebounceTimer = null;
     let loadDebounce = null;
     let unmuteTimer = null;
+    let unmuteVerifyTimer = null;
     let wasPlayingBeforeDrawer = false;
     let drawerOpen = false;
     let isZapping = false;
@@ -2080,6 +2084,7 @@
     function showOfflineScreen(title, desc) {
       if (isSystemStopped) return;
       offlineOpen = true;
+      isBooting = false;
       clearBootClasses();
       hideLoading();
       hideError();
@@ -2199,7 +2204,7 @@
           mobileLandscapeActive = false;
           syncPortraitMeta();
           selectDrawerTab(isLive ? "live" : "yplay", false);
-        } else if (!launchOpen && !isSystemStopped && !offlineOpen && !isLive && !activeYPlayId) {
+        } else if (!isBooting && !launchOpen && !isSystemStopped && !offlineOpen && !isLive && !activeYPlayId) {
           openDrawer("yplay");
         }
 
@@ -2518,6 +2523,7 @@
 
     function showLaunchScreen(preferredSide = "live") {
       launchOpen = true;
+      isBooting = false;
       hideLoading();
       hideError();
       hideHud();
@@ -2544,6 +2550,7 @@
 
     async function enterModeFromLaunch(mode) {
       if (isSystemStopped || offlineOpen) return;
+      isBooting = false;
       hideLaunchScreen();
 
       if (mode === "yplay") {
@@ -2666,7 +2673,7 @@
     /* Telemetry */
     function getCurrentDeviceTelemetry() {
       let activity = "idle", playing = "", num = 0;
-      if (!isSystemStopped && !launchOpen && !offlineOpen) {
+      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting) {
         if (isLive) {
           const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
           if (ch && ch.status === "online") { activity = "live"; playing = `#${fmtChNum(ch.num)} ${ch.name}`; num = Number(ch.num) || 0; }
@@ -2712,6 +2719,7 @@
       isSystemStopped = next;
 
       if (isSystemStopped) {
+        isBooting = false;
         clearBootClasses();
         shutdownScreen.classList.add("show");
         hideOfflineScreen();
@@ -2839,18 +2847,29 @@
       drawerScroll.scrollTop = Math.max(0, el.offsetTop + (el.offsetHeight >> 1) - (drawerScroll.clientHeight >> 1));
     }
 
-    /* Double-Back Exit Guard */
+    /* Double-Back Exit Guard & Autoplay Audio Unlock */
     let lastBackTime = 0, exitConfirmReady = false, exitToastTimer = null, historyArmed = false;
     function armHistoryAnchor() {
       try { history.pushState({ ystreamGuard: 1 }, ""); history.pushState({ ystreamGuard: 2 }, ""); historyArmed = true; } catch (_) {}
     }
-    function ensureHistoryOnGesture() {
+    function unlockAudioAndHistory() {
+      hasUserGesture = true;
       if (!historyArmed) armHistoryAnchor();
-      if (autoMutedForBoot && video.muted) { autoMutedForBoot = false; video.muted = false; }
+      if (autoMutedForBoot) {
+        autoMutedForBoot = false;
+        video.muted = false;
+        if (hudToast.classList.contains("show") && /sound/i.test(hudToast.textContent || "")) {
+          hudToast.classList.remove("show");
+        }
+      }
+      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting && isLive && activeChannelNum > 0 && video.paused && video.getAttribute("src")) {
+        safePlayVideo();
+      }
     }
-    window.addEventListener("keydown", ensureHistoryOnGesture, { capture: true, passive: true });
-    window.addEventListener("pointerdown", ensureHistoryOnGesture, { capture: true, passive: true });
-    window.addEventListener("touchstart", ensureHistoryOnGesture, { capture: true, passive: true });
+    window.addEventListener("keydown", unlockAudioAndHistory, { capture: true, passive: true });
+    window.addEventListener("pointerdown", unlockAudioAndHistory, { capture: true, passive: true });
+    window.addEventListener("touchstart", unlockAudioAndHistory, { capture: true, passive: true });
+    window.addEventListener("click", unlockAudioAndHistory, { capture: true, passive: true });
 
     function showExitToast() {
       exitConfirmReady = true;
@@ -2931,9 +2950,19 @@
 
     async function safePlayVideo() {
       if (isSystemStopped || launchOpen || offlineOpen) return;
-      try { await video.play(); } catch (err) {
-        if (err && err.name === "NotAllowedError" && !video.muted) {
-          autoMutedForBoot = true; video.muted = true; syncIcons(); video.play().catch(() => {});
+      if (!hasUserGesture && !IS_NATIVE_TV) {
+        /* Keep muted until first gesture so browsers never reject/pause default autoplay */
+        autoMutedForBoot = true;
+        video.muted = true;
+      }
+      try {
+        await video.play();
+      } catch (err) {
+        if (err && err.name === "NotAllowedError") {
+          autoMutedForBoot = true;
+          video.muted = true;
+          syncIcons();
+          video.play().catch(() => {});
         }
       }
     }
@@ -3447,9 +3476,15 @@
 
     /* Playback Engines */
     async function cleanupPlayers() {
-      clearTimeout(liveFailTimer); clearTimeout(unmuteTimer); clearTimeout(channelWatchdogTimer); clearTimeout(hlsRetryTimer);
+      clearTimeout(liveFailTimer);
+      clearTimeout(unmuteTimer);
+      clearTimeout(unmuteVerifyTimer);
+      clearTimeout(channelWatchdogTimer);
+      clearTimeout(hlsRetryTimer);
       hideError();
-      video.classList.remove("has-frame"); video.muted = true;
+      video.classList.remove("has-frame");
+      video.muted = true;
+      if (!hasUserGesture && !IS_NATIVE_TV) autoMutedForBoot = true;
       try { video.pause(); } catch (_) {}
       if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (_) {} hls = null; }
       if (shakaPlayer) { try { await shakaPlayer.unload(); await shakaPlayer.destroy(); } catch (_) {} shakaPlayer = null; }
@@ -3709,9 +3744,48 @@
       if (isSystemStopped || launchOpen || offlineOpen) { video.pause(); return; }
       errorRetries = 0; hlsNetRetries = 0; hlsMediaRetries = 0;
       hideError(); hideLoading(); clearTimeout(channelWatchdogTimer); video.classList.add("has-frame"); sendDevicePing();
+
       clearTimeout(unmuteTimer);
-      unmuteTimer = setTimeout(() => { if (!isSystemStopped && !launchOpen && !offlineOpen && !autoMutedForBoot) video.muted = false; syncIcons(); }, 60);
-      syncIcons(); if (isHudVisible() && !isScrubbing && !settingsOpen) resetHudTimer(3200);
+      clearTimeout(unmuteVerifyTimer);
+      if (hasUserGesture) {
+        /* Safe to unmute immediately once user has interacted */
+        unmuteTimer = setTimeout(() => {
+          if (!isSystemStopped && !launchOpen && !offlineOpen) {
+            autoMutedForBoot = false;
+            video.muted = false;
+          }
+          syncIcons();
+        }, 60);
+      } else if (IS_NATIVE_TV) {
+        /* Native TV WebView: attempt unmute, but instantly fall back to muted playback if WebView pauses */
+        unmuteTimer = setTimeout(() => {
+          if (isSystemStopped || launchOpen || offlineOpen || drawerOpen) return;
+          autoMutedForBoot = false;
+          video.muted = false;
+          unmuteVerifyTimer = setTimeout(() => {
+            if (video.paused && !isSystemStopped && !launchOpen && !offlineOpen && !drawerOpen && video.getAttribute("src")) {
+              autoMutedForBoot = true;
+              video.muted = true;
+              safePlayVideo();
+              if (!soundHintShown) {
+                soundHintShown = true;
+                showHudToast("Press OK for sound", 2400);
+              }
+            }
+          }, 180);
+        }, 60);
+      } else {
+        /* Browser without gesture: keep muted so Live TV plays immediately instead of freezing */
+        autoMutedForBoot = true;
+        video.muted = true;
+        if (!soundHintShown) {
+          soundHintShown = true;
+          showHudToast("Tap anywhere for sound", 2400);
+        }
+      }
+
+      syncIcons();
+      if (isHudVisible() && !isScrubbing && !settingsOpen) resetHudTimer(3200);
     });
     video.addEventListener("waiting", () => { if (!video.paused && !isZapping && !isSystemStopped && !launchOpen && !offlineOpen) showLoading(false); });
     video.addEventListener("stalled", () => { if (!video.paused && !isZapping && !isSystemStopped && !launchOpen && !offlineOpen) showLoading(false); });
@@ -4011,7 +4085,7 @@
           channelsSig = sig; allChannels = nextList; renderLiveListPane(); updateLaunchCounts();
           if (preserveFocus && prevFocusedNum > 0) { const el = liveListPane.querySelector(`.d-item[data-num="${prevFocusedNum}"]`) || liveListPane.querySelector(".d-item"); if (el) el.focus({ preventScroll: true }); }
           const online = getOnlineChannels();
-          if (!launchOpen && !offlineOpen && isLive && !isSystemStopped) {
+          if (!isBooting && !launchOpen && !offlineOpen && isLive && !isSystemStopped) {
             const curCh = online.find((c) => Number(c.num) === Number(activeChannelNum));
             if (!curCh) {
               if (online.length) playChannel(online[0], true, true);
@@ -4040,7 +4114,7 @@
         if (sig !== yplaySig) {
           const prevFocusedYpIdx = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "yplay" && document.activeElement?.dataset?.yp !== undefined) ? Number(document.activeElement.dataset.yp) : -1;
           const prevItems = yplayItems; yplaySig = sig; yplayItems = nextItems; updateLaunchCounts();
-          if (!launchOpen && !offlineOpen && !isLive && activeYPlayId) {
+          if (!isBooting && !launchOpen && !offlineOpen && !isLive && activeYPlayId) {
             const newIdx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
             activeYPlayIdx = newIdx;
             if (newIdx >= 0) {
@@ -4061,7 +4135,7 @@
               } else if (yplayItems.length) loadYPlay(0, true);
               else { const online = getOnlineChannels(); if (online.length) playChannel(online[0], true, true); }
             }
-          } else if (!launchOpen && !offlineOpen && !isLive && !activeYPlayId) {
+          } else if (!isBooting && !launchOpen && !offlineOpen && !isLive && !activeYPlayId) {
             showIdleStage(yplayItems.length ? "Select a file from YPlay" : "No files in YPlay yet", yplayItems.length ? "Choose a file from the playlist to play" : "Use /YPlay → Add in Telegram bot");
             syncPortraitMeta();
           }
@@ -4097,7 +4171,7 @@
         shuttingDown = false; offlineBeaconSent = false;
         if (!navigator.onLine) { showOfflineScreen(); return; }
         await checkSystemStateFast(); await resolveDirectTunnel(); sendDevicePing(); connectSystemEvents();
-        if (isSystemStopped || launchOpen || offlineOpen) return;
+        if (isSystemStopped || isBooting || launchOpen || offlineOpen) return;
         if (!isLive && activeYPlayId && !video.getAttribute("src")) {
           const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
           if (idx >= 0) loadYPlay(idx, false, maxConfirmedPos || null);
@@ -4111,6 +4185,7 @@
     (async () => {
       const defMode = getDefaultStartupMode();
       if (!defMode) {
+        isBooting = false;
         launchOpen = true;
         setLaunchFocus("live");
         if (!IS_MOBILE_CLIENT) {
@@ -4134,7 +4209,9 @@
       const elapsed = Date.now() - bootStart;
       if (elapsed < 950) await new Promise((r) => setTimeout(r, 950 - elapsed));
       if (isSystemStopped || offlineOpen) return;
-      clearBootClasses(); await enterModeFromLaunch(defMode);
+      isBooting = false;
+      clearBootClasses();
+      await enterModeFromLaunch(defMode);
     })();
 
     /* Poll /api/state only when SSE is disconnected */
