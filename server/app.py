@@ -119,6 +119,7 @@ tg_client = Client(
 )
 
 active_play_procs: OrderedDict[str, asyncio.subprocess.Process] = OrderedDict()
+active_stop_events: set[threading.Event] = set()
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
 ingest_sem = asyncio.Semaphore(1)
@@ -190,7 +191,6 @@ def init_stores():
                 x["ingest_state"] = "direct"
                 x["ingest_progress"] = 0
                 clean_lib.append(x)
-            # Any orphaned legacy torrent entries are cleanly removed on startup
         if len(clean_lib) != len(lib):
             write_json(LIBRARY_FILE, clean_lib)
 
@@ -217,6 +217,14 @@ def flush_devices_to_disk(force: bool = False):
         write_json(DEVICES_FILE, DEVICES_MEM)
 
 
+def trigger_shutdown_wake():
+    for ev in list(active_stop_events):
+        try:
+            ev.set()
+        except Exception:
+            pass
+
+
 def broadcast_event(event_type: str = "state", extra: Optional[dict] = None):
     data = {
         "type": event_type,
@@ -227,6 +235,11 @@ def broadcast_event(event_type: str = "state", extra: Optional[dict] = None):
         data.update(extra)
     payload = json.dumps(data)
     for q in list(state_subscribers):
+        if q.full():
+            try:
+                q.get_nowait()
+            except Exception:
+                pass
         try:
             q.put_nowait(payload)
         except Exception:
@@ -234,9 +247,12 @@ def broadcast_event(event_type: str = "state", extra: Optional[dict] = None):
 
 
 def set_system_stopped(stopped: bool):
-    global SYSTEM_STOPPED
+    global SYSTEM_STOPPED, LAST_SYSTEM_UPDATE
     SYSTEM_STOPPED = bool(stopped)
+    LAST_SYSTEM_UPDATE = time.time()
     broadcast_event("state")
+    if SYSTEM_STOPPED:
+        trigger_shutdown_wake()
     write_json(STATE_FILE, {"stopped": SYSTEM_STOPPED, "updated_at": int(time.time())})
 
 
@@ -955,7 +971,7 @@ async def mark_channel_status(num: int, new_status: str, notify: bool = True, fr
 
 
 # =============================================================================
-# /YPlay — TELEGRAM FILES & DIRECT HTTP/HTTPS LINKS (NO TORRENT/MAGNET)
+# /YPlay — TELEGRAM FILES & DIRECT HTTP/HTTPS LINKS
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1228,7 +1244,6 @@ def cleanup_orphan_tmps_sync():
             tmp.unlink()
         except Exception:
             pass
-    # Clean any stale temp ingest folders left behind by previous restarts or removed torrent code
     for entry in INGEST_DIR.iterdir():
         try:
             if entry.is_dir():
@@ -1290,7 +1305,6 @@ def _open_http_upstream_sync(url: str, req_headers: dict):
 
 
 def check_http_link_alive_sync(url: str) -> bool:
-    """Returns False ONLY when the HTTP link is confirmed expired/dead (401/403/404/410/5xx or HTML error page)."""
     if not url:
         return False
     status, resp = _open_http_upstream_sync(
@@ -1307,7 +1321,6 @@ def check_http_link_alive_sync(url: str) -> bool:
 
 
 async def kickout_expired_yplay_item(item_id: str, notify: bool = True) -> bool:
-    """Atomically removes an expired Direct Play link from YPlay, clears caches, broadcasts SSE & sends Telegram alert."""
     items = get_library_items()
     target_idx = -1
     target_row: Optional[dict] = None
@@ -1379,7 +1392,6 @@ async def check_expired_http_items(manual_refresh: bool = False):
 
 
 async def zero_idle_recovery_loop():
-    """Runs zero checks when 0 devices are online OR nothing needs monitoring."""
     while True:
         await asyncio.sleep(30)
         try:
@@ -1571,6 +1583,7 @@ def find_yplay_item(item_ref: str) -> tuple[Optional[int], Optional[dict]]:
 
 
 async def kill_all_play_procs():
+    trigger_shutdown_wake()
     async with play_proc_lock:
         for key in list(active_play_procs.keys()):
             proc = active_play_procs.pop(key, None)
@@ -2803,6 +2816,16 @@ async def health():
     }
 
 
+@app.get("/api/state")
+async def api_state():
+    """Ultra-light zero-disk RAM state endpoint for instant /shutdown & /resume sync."""
+    return Response(
+        content=json.dumps({"stopped": SYSTEM_STOPPED, "ts": LAST_SYSTEM_UPDATE}),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
 @app.get("/api/events")
 async def api_events(request: Request):
     q: asyncio.Queue = asyncio.Queue(maxsize=32)
@@ -2810,6 +2833,7 @@ async def api_events(request: Request):
 
     async def event_stream():
         try:
+            yield "retry: 1500\n\n"
             yield ": " + (" " * 2048) + "\n\n"
             init_payload = json.dumps({"type": "init", "stopped": SYSTEM_STOPPED, "ts": time.time()})
             yield f"data: {init_payload}\n\n"
@@ -2817,7 +2841,7 @@ async def api_events(request: Request):
                 if await request.is_disconnected():
                     break
                 try:
-                    msg = await asyncio.wait_for(q.get(), timeout=12.0)
+                    msg = await asyncio.wait_for(q.get(), timeout=10.0)
                     yield f"data: {msg}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
@@ -3109,24 +3133,25 @@ async def yplay_stream(item_ref: str, request: Request):
 
             q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
             stop_ev = threading.Event()
+            active_stop_events.add(stop_ev)
             loop = asyncio.get_running_loop()
 
             def _pump():
                 try:
-                    while not stop_ev.is_set():
+                    while not stop_ev.is_set() and not SYSTEM_STOPPED:
                         chunk = upstream_resp.read(131072)
-                        if not chunk or stop_ev.is_set():
+                        if not chunk or stop_ev.is_set() or SYSTEM_STOPPED:
                             break
                         fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
                         while not fut.done():
-                            if stop_ev.is_set():
+                            if stop_ev.is_set() or SYSTEM_STOPPED:
                                 try:
                                     loop.call_soon_threadsafe(fut.cancel)
                                 except Exception:
                                     pass
                                 return
                             try:
-                                fut.result(timeout=0.5)
+                                fut.result(timeout=0.4)
                                 break
                             except concurrent.futures.TimeoutError:
                                 continue
@@ -3159,9 +3184,12 @@ async def yplay_stream(item_ref: str, request: Request):
 
             try:
                 while True:
-                    if SYSTEM_STOPPED or await request.is_disconnected():
+                    if SYSTEM_STOPPED or stop_ev.is_set() or await request.is_disconnected():
                         break
-                    blk = await q.get()
+                    try:
+                        blk = await asyncio.wait_for(q.get(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        continue
                     if blk is None:
                         break
                     yield blk
@@ -3173,6 +3201,7 @@ async def yplay_stream(item_ref: str, request: Request):
                             blk_idx += 1
             finally:
                 stop_ev.set()
+                active_stop_events.discard(stop_ev)
                 while not q.empty():
                     try:
                         q.get_nowait()
@@ -3392,7 +3421,10 @@ async def yplay_play_stream(
             while True:
                 if SYSTEM_STOPPED or await request.is_disconnected():
                     break
-                chunk = await proc.stdout.read(65536)
+                try:
+                    chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
                 if not chunk:
                     break
                 yield chunk
