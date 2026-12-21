@@ -770,7 +770,7 @@
     .dish-live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: #cbd5e1; }
     .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-    /* Fixed Center Wrapper so Play/Pause NEVER shifts downward on press/click */
+    /* Fixed Center Wrapper so circular Play/Pause NEVER shifts downward on press/click */
     .center-play-wrap {
       position: absolute;
       top: 50%;
@@ -1711,7 +1711,6 @@
       document.documentElement.classList.remove("boot-ask", "boot-live", "boot-yplay");
     }
 
-    /* Persistent Individual Device ID & Hardware Model Detection */
     function readCookie(name) {
       const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
       return m ? decodeURIComponent(m[1]) : "";
@@ -1784,7 +1783,6 @@
       return `yp_${DEVICE_ID}_${itemId}`;
     }
 
-    /* Per-Device Startup Default Preference ("", "live", "yplay") */
     function getDefaultStartupMode() {
       let val = "";
       try { val = localStorage.getItem("ystream_default_mode") || ""; } catch (_) {}
@@ -1815,7 +1813,6 @@
       }
     }
 
-    /* DOM References */
     const stage = document.getElementById("stage");
     const video = document.getElementById("video");
     const idleStageMsg = document.getElementById("idleStageMsg");
@@ -1890,7 +1887,6 @@
     const liveListPane = document.getElementById("liveListPane");
     const yplayListPane = document.getElementById("yplayListPane");
 
-    /* Reusable Non-Intrusive Toast */
     let hudToastTimer = null;
     function showHudToast(text, durationMs = 1500) {
       hudToast.textContent = text;
@@ -1899,7 +1895,6 @@
       hudToastTimer = setTimeout(() => hudToast.classList.remove("show"), durationMs);
     }
 
-    /* Application State */
     let hls = null;
     let shakaPlayer = null;
     let playSessionId = 0;
@@ -1938,9 +1933,6 @@
     let drawerOpen = false;
     let isZapping = false;
     let autoMutedForBoot = false;
-    let hlsNetRetries = 0;
-    let hlsMediaRetries = 0;
-    let hlsRetryTimer = null;
 
     let isSystemStopped = false;
     let shutdownSnapshot = null;
@@ -1960,7 +1952,6 @@
       return !centerPlayWrap.classList.contains("hidden") && !centerPlayWrap.classList.contains("loading-hide");
     }
 
-    /* Default TV Focus Helper for 2-Box Ask Screen */
     function setLaunchFocus(side) {
       launchFocusSide = side === "yplay" ? "yplay" : "live";
       const target = launchFocusSide === "yplay" ? launchYPlayBtn : launchLiveBtn;
@@ -1992,7 +1983,6 @@
       }
     });
 
-    /* Mobile Fullscreen Button inside Player HUD (Distinct expand/compress icon) */
     let mobFsBtn = null;
     let mobileLandscapeActive = false;
 
@@ -2080,7 +2070,6 @@
       showHudToast("Open TV Settings → Network & Internet", 2200);
     }
 
-    /* Offline Gate Screen */
     function showOfflineScreen(title, desc) {
       if (isSystemStopped) return;
       offlineOpen = true;
@@ -2155,7 +2144,6 @@
     window.addEventListener("offline", () => showOfflineScreen());
     window.addEventListener("online", () => { if (offlineOpen) retryFromOffline(); });
 
-    /* Pure-CSS Aspect Modes (Edge-Flush on any viewport without manual pixel locks) */
     const ASPECT_MODES = [
       { id: "fit", label: "Fit", desc: "Fit (Edge-to-Edge)" },
       { id: "stretch", label: "Stretch", desc: "Stretch (Full Screen)" },
@@ -2222,9 +2210,6 @@
     window.addEventListener("orientationchange", syncOrientationLayout);
     window.addEventListener("resize", syncOrientationLayout, { passive: true });
 
-    /* =========================================================================
-       UNIFIED SETTINGS PANEL (Mobile Bottom Sheet + Android TV Floating Panel)
-    ========================================================================= */
     function focusSettingsFirstRow(preferSelector = "") {
       if (IS_MOBILE_CLIENT) return;
       requestAnimationFrame(() => {
@@ -2513,7 +2498,6 @@
       syncPortraitMeta();
     }
 
-    /* 2-Box Launch Picker Counts (Channels / Files) */
     function updateLaunchCounts() {
       const chCnt = getOnlineChannels().length;
       const ypCnt = yplayItems.length;
@@ -2635,7 +2619,6 @@
       return ({ "4K": 2160, "2K": 1440, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360 })[label] || 720;
     }
 
-    /* Expired Direct Link Auto-Switch */
     async function handleExpiredDirectLink(itemId, customTitle = "") {
       const cleanId = String(itemId || "");
       if (!cleanId || handledExpiredIds.has(cleanId)) return;
@@ -2670,7 +2653,6 @@
       }
     }
 
-    /* Telemetry */
     function getCurrentDeviceTelemetry() {
       let activity = "idle", playing = "", num = 0;
       if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting) {
@@ -2712,7 +2694,6 @@
       if (!sent) { try { fetch(url, { method: "POST", keepalive: true }).catch(() => {}); } catch (_) {} }
     }
 
-    /* Instant Shutdown / Resume */
     async function applySystemStopped(stopped) {
       const next = Boolean(stopped);
       if (next === isSystemStopped) return;
@@ -2847,7 +2828,6 @@
       drawerScroll.scrollTop = Math.max(0, el.offsetTop + (el.offsetHeight >> 1) - (drawerScroll.clientHeight >> 1));
     }
 
-    /* Double-Back Exit Guard & Autoplay Audio Unlock */
     let lastBackTime = 0, exitConfirmReady = false, exitToastTimer = null, historyArmed = false;
     function armHistoryAnchor() {
       try { history.pushState({ ystreamGuard: 1 }, ""); history.pushState({ ystreamGuard: 2 }, ""); historyArmed = true; } catch (_) {}
@@ -2910,7 +2890,6 @@
       else { try { history.go(-2); } catch (_) {} }
     });
 
-    /* Scrubbing & Seek State */
     let isScrubbing = false, scrubPreviewSec = 0, scrubStepCount = 0, scrubLastDir = "", scrubLastAt = 0;
     let lastTouchTap = 0, touchSingleTimer = null, lastRemoteDir = "", lastRemoteDirTime = 0;
     let pendingSeekDelta = 0, seekExecTimer = null, seekFlashTimer = null;
@@ -2918,7 +2897,7 @@
     let pendingResumeTime = 0, maxConfirmedPos = 0, explicitSeekTarget = -1, errorRetries = 0;
     let liveStage = 0, liveFailTimer = null, currentSpeed = 1, shuttingDown = false;
     let selectedLiveQuality = "auto", liveAvailableHeights = [], liveAudioOptions = [], selectedLiveAudio = "";
-    let vodQuality = "orig", vodAudioIdx = 0, vodSubIdx = -1, transcodeMode = false, forceRemuxMode = false, baseOffset = 0;
+    let vodQuality = "orig", vodAudioIdx = 0, vodSubIdx = -1, transcodeMode = false, baseOffset = 0;
     let lastSavedPosTime = 0, lastServerSyncTime = 0, audioAutoChecked = false;
     let subCues = [], subFetchStart = -1, subLoading = false;
 
@@ -2931,7 +2910,7 @@
           if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen && !offlineOpen) {
             centerLoader.classList.add("show"); centerPlayWrap.classList.add("loading-hide");
           }
-        }, 450);
+        }, 200);
       }
     }
 
@@ -2951,7 +2930,6 @@
     async function safePlayVideo() {
       if (isSystemStopped || launchOpen || offlineOpen) return;
       if (!hasUserGesture && !IS_NATIVE_TV) {
-        /* Keep muted until first gesture so browsers never reject/pause default autoplay */
         autoMutedForBoot = true;
         video.muted = true;
       }
@@ -2967,7 +2945,6 @@
       }
     }
 
-    /* Stream Error & Countdown */
     function clearCountdown() { clearInterval(countdownTimer); countdownTimer = null; errCountdown.classList.add("hidden"); }
 
     function showLiveCountdownError(ch) {
@@ -3035,7 +3012,6 @@
       playChannel(online.find((c) => Number(c.num) > Number(fromNum)) || online[0], true, true);
     }
 
-    /* HUD Visibility */
     function isHudVisible() { return hud.classList.contains("visible"); }
     function showHud(preferredFocus = null, autoHideMs = 4200) {
       if ((drawerOpen && !isPortraitDocked()) || isSystemStopped || launchOpen || offlineOpen) return;
@@ -3061,7 +3037,6 @@
       }, ms);
     }
 
-    /* Drawer Lists */
     function renderLiveListPane() {
       const online = getOnlineChannels();
       document.getElementById("liveBadge").textContent = String(online.length);
@@ -3163,7 +3138,6 @@
       syncPortraitMeta();
     }
 
-    /* Track Setters */
     function normLangName(raw, idx) {
       const k = String(raw || "").trim().toLowerCase();
       if (LANG_MAP[k]) return LANG_MAP[k];
@@ -3200,7 +3174,7 @@
 
     function setVodQuality(q) {
       vodQuality = q;
-      if (!isLive && activeYPlayId) restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false, false);
+      if (!isLive && activeYPlayId) restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
     }
 
     function getCleanVodAudioTracks(item) {
@@ -3262,7 +3236,7 @@
 
     function setVodAudio(idx) {
       vodAudioIdx = idx;
-      if (!isLive && activeYPlayId) restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false, false);
+      if (!isLive && activeYPlayId) restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
     }
 
     function setVodSub(idx) {
@@ -3275,7 +3249,6 @@
       currentSpeed = rate; video.playbackRate = rate; resetHudTimer();
     }
 
-    /* Progress Bar & Preview Scrub */
     function renderProgressVisual(curSec, durSec) {
       const ratio = durSec > 0 ? Math.max(0, Math.min(1, curSec / durSec)) : 0;
       const trackWidth = progressBar.clientWidth || 0;
@@ -3402,7 +3375,7 @@
       safeSetStorage(devProgressKey(activeYPlayId), String(floored));
       syncProgressToServer(activeYPlayId, floored, true, false);
       renderProgressVisual(clamped, dur);
-      if (transcodeMode) restartYPlayAt(clamped, true, false);
+      if (transcodeMode) restartYPlayAt(clamped, true);
       else if (dur > 0) {
         showLoading(true);
         try { if (typeof video.fastSeek === "function") video.fastSeek(clamped); else video.currentTime = clamped; }
@@ -3426,7 +3399,6 @@
       touchSingleTimer = setTimeout(() => { if (isHudVisible()) hideHud(); else showHud(centerPlayBtn, 4200); }, 320);
     });
 
-    /* Subtitles */
     function parseVttTime(s) {
       const p = s.trim().split(":");
       if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
@@ -3474,13 +3446,11 @@
       else subOverlay.classList.remove("show");
     }
 
-    /* Playback Engines */
     async function cleanupPlayers() {
       clearTimeout(liveFailTimer);
       clearTimeout(unmuteTimer);
       clearTimeout(unmuteVerifyTimer);
       clearTimeout(channelWatchdogTimer);
-      clearTimeout(hlsRetryTimer);
       hideError();
       video.classList.remove("has-frame");
       video.muted = true;
@@ -3513,34 +3483,29 @@
       return out;
     }
 
+    /* Old bufferless HLS.js settings */
     function startHlsUrl(url, ch, autoPlay, session) {
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
       if (hls) { hls.destroy(); hls = null; }
-      hlsNetRetries = 0;
-      hlsMediaRetries = 0;
       if (window.Hls && window.Hls.isSupported()) {
         hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          liveSyncDurationCount: 4,
-          liveMaxLatencyDurationCount: 8,
-          maxBufferLength: 20,
-          maxMaxBufferLength: 45,
-          backBufferLength: 10,
-          maxBufferHole: 0.8,
-          highBufferWatchdogPeriod: 2,
-          startFragPrefetch: true,
-          manifestLoadingMaxRetry: 3,
-          levelLoadingMaxRetry: 3,
-          fragLoadingMaxRetry: 4,
-          fragLoadingRetryDelay: 800,
-          fragLoadingMaxRetryTimeout: 8000
+          liveSyncDurationCount: 2,
+          liveMaxLatencyDurationCount: 5,
+          maxBufferLength: 10,
+          maxMaxBufferLength: 20,
+          backBufferLength: 6,
+          maxBufferHole: 0.5,
+          highBufferWatchdogPeriod: 1,
+          startFragPrefetch: true
         });
         hls.loadSource(url); hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set((hls.levels || []).map((lv) => lv.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
+          hls.currentLevel = -1;
           liveAudioOptions = extractUniqueLiveAudio((hls.audioTracks || []).map((t, idx) => ({ id: idx, lang: t.lang || t.name || "" })));
           if (liveAudioOptions.length >= 2) {
             const tam = liveAudioOptions.find((x) => x.label === "Tamil") || liveAudioOptions[0];
@@ -3548,25 +3513,9 @@
           }
           if (autoPlay) safePlayVideo();
         });
-        hls.on(Hls.Events.FRAG_LOADED, () => {
-          hlsNetRetries = 0;
-          hlsMediaRetries = 0;
-        });
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (!data || !data.fatal || session !== playSessionId || Number(activeChannelNum) !== Number(ch.num)) return;
           if (!navigator.onLine) { showOfflineScreen(); return; }
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hlsNetRetries < 2) {
-            hlsNetRetries += 1;
-            clearTimeout(hlsRetryTimer);
-            hlsRetryTimer = setTimeout(() => {
-              if (hls && session === playSessionId && Number(activeChannelNum) === Number(ch.num)) hls.startLoad();
-            }, 600);
-            return;
-          }
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && hlsMediaRetries < 2) {
-            hlsMediaRetries += 1;
-            try { hls.recoverMediaError(); return; } catch (_) {}
-          }
           handleLiveFallback(ch, autoPlay, session);
         });
       } else {
@@ -3609,7 +3558,7 @@
 
       if (resetErrorFlag) channelErrorReported = false;
       activeChannelNum = Number(ch.num); activeChannelStreamSig = `${ch.url}|${ch.kid || ""}|${ch.key || ""}`;
-      activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = ""; forceRemuxMode = false;
+      activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = "";
       dishNum.textContent = fmtChNum(ch.num); dishName.textContent = ch.name;
       pendingResumeTime = 0; maxConfirmedPos = 0; explicitSeekTarget = -1; transcodeMode = false; baseOffset = 0;
       liveStage = 0; selectedLiveQuality = "auto"; liveAvailableHeights = []; liveAudioOptions = []; selectedLiveAudio = "";
@@ -3624,7 +3573,7 @@
         if (session === playSessionId && isLive && Number(activeChannelNum) === Number(ch.num) && !video.classList.contains("has-frame")) {
           if (!navigator.onLine) showOfflineScreen(); else reportAndHandleChannelFailure(ch);
         }
-      }, 15000);
+      }, 12000);
 
       const urlLower = String(ch.url || "").toLowerCase();
       const isDash = ch.type === "dash" || ch.type === "dash-clearkey" || urlLower.includes(".mpd");
@@ -3634,25 +3583,16 @@
         const cfg = {
           abr: { enabled: true },
           streaming: {
-            bufferingGoal: 12,
-            rebufferingGoal: 3,
-            bufferBehind: 15,
+            bufferingGoal: 4,
+            rebufferingGoal: 0.8,
             lowLatencyMode: false,
-            jumpLargeGaps: true,
-            retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 1.5, fuzzFactor: 0.3, timeout: 15000 }
-          },
-          manifest: {
-            retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 1.5, fuzzFactor: 0.3, timeout: 12000 }
+            jumpLargeGaps: true
           }
         };
         if (ch.kid && ch.key) cfg.drm = { clearKeys: { [ch.kid]: ch.key } };
         shakaPlayer.configure(cfg);
-        shakaPlayer.addEventListener("error", (ev) => {
-          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num)) return;
-          const detail = ev && ev.detail;
-          const isCrit = !(window.shaka && shaka.util && shaka.util.Error) || !detail || detail.severity === shaka.util.Error.Severity.CRITICAL;
-          if (!isCrit) return;
-          handleLiveFallback(ch, autoPlay, session);
+        shakaPlayer.addEventListener("error", () => {
+          if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session);
         });
         try {
           await shakaPlayer.load(ch.url);
@@ -3679,13 +3619,12 @@
         : `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}?${devQs}`;
     }
 
-    function restartYPlayAt(targetSec, isExplicit = false, forceRemux = false) {
+    function restartYPlayAt(targetSec, isExplicit = false) {
       if (isSystemStopped || launchOpen || offlineOpen) return;
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId)); if (!item) return;
-      if (forceRemux) forceRemuxMode = true;
       playSessionId++; video.muted = true;
       const clamped = Math.max(0, Math.floor(targetSec));
-      transcodeMode = forceRemuxMode || Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
+      transcodeMode = Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
       if (isExplicit) { maxConfirmedPos = clamped; explicitSeekTarget = clamped; }
       showLoading(true); baseOffset = transcodeMode ? clamped : 0; pendingResumeTime = (!transcodeMode && clamped > 2) ? clamped : 0;
       video.src = buildYPlayStreamUrl(item.id, transcodeMode, baseOffset); video.load(); video.playbackRate = currentSpeed; safePlayVideo();
@@ -3701,13 +3640,12 @@
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       activeChannelNum = 0; activeChannelStreamSig = ""; activeYPlayId = String(item.id); activeYPlayIdx = idx;
-      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; vodQuality = "orig"; forceRemuxMode = false;
+      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; vodQuality = "orig";
       subCues = []; subFetchStart = -1; subOverlay.classList.remove("show");
       exitScrubMode(false); applyAspectMode(0, false); lastHudFocusEl = centerPlayBtn;
 
       populateYPlayTracks(item, false); configureHudMode(true); updateIngestIndicator(item); renderYPlayListPane();
-      /* Use backend fragmented-MP4 remux for compat_audio (.mkv / 5.1 / non-native) or alternate audio track */
-      transcodeMode = Boolean(item.compat_audio) || vodAudioIdx !== 0;
+      transcodeMode = Boolean(item.compat_audio) || vodAudioIdx !== 0 || forceOffset !== null;
       hudTitle.textContent = item.title;
       hudSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${normalizeVodQualityLabel(item)} • ${fmtGB(item.file_size)}`;
       showHud(centerPlayBtn, 4200); showLoading(true); sendDevicePing();
@@ -3728,7 +3666,6 @@
       if (video.paused) { safePlayVideo(); resetHudTimer(2200); } else { video.pause(); clearTimeout(hudTimer); }
     }
 
-    /* Video Events */
     video.addEventListener("loadedmetadata", () => {
       hideError();
       if (!isLive) {
@@ -3742,13 +3679,12 @@
     video.addEventListener("loadeddata", () => { hideError(); if (!isLive && video.videoWidth > 0) video.classList.add("has-frame"); });
     video.addEventListener("playing", () => {
       if (isSystemStopped || launchOpen || offlineOpen) { video.pause(); return; }
-      errorRetries = 0; hlsNetRetries = 0; hlsMediaRetries = 0;
+      errorRetries = 0;
       hideError(); hideLoading(); clearTimeout(channelWatchdogTimer); video.classList.add("has-frame"); sendDevicePing();
 
       clearTimeout(unmuteTimer);
       clearTimeout(unmuteVerifyTimer);
       if (hasUserGesture) {
-        /* Safe to unmute immediately once user has interacted */
         unmuteTimer = setTimeout(() => {
           if (!isSystemStopped && !launchOpen && !offlineOpen) {
             autoMutedForBoot = false;
@@ -3757,7 +3693,6 @@
           syncIcons();
         }, 60);
       } else if (IS_NATIVE_TV) {
-        /* Native TV WebView: attempt unmute, but instantly fall back to muted playback if WebView pauses */
         unmuteTimer = setTimeout(() => {
           if (isSystemStopped || launchOpen || offlineOpen || drawerOpen) return;
           autoMutedForBoot = false;
@@ -3775,7 +3710,6 @@
           }, 180);
         }, 60);
       } else {
-        /* Browser without gesture: keep muted so Live TV plays immediately instead of freezing */
         autoMutedForBoot = true;
         video.muted = true;
         if (!soundHintShown) {
@@ -3807,14 +3741,11 @@
           if (data && data.expired) { await handleExpiredDirectLink(curItem.id, curItem.title); return; }
         } catch (_) {}
       }
-      if (!transcodeMode && !forceRemuxMode && errorRetries === 0) {
-        errorRetries += 1;
-        restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false, true);
-      } else if (errorRetries < 3) {
+      if (errorRetries < 3) {
         errorRetries += 1;
         const ok = await resolveDirectTunnel();
         if (!ok && !navigator.onLine) { showOfflineScreen(); return; }
-        restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false, forceRemuxMode);
+        restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
       } else {
         showSimpleError("Playback Error", "Unable to continue playback right now. Tap Retry to resume from your saved position.", "Retry", "vod_retry");
       }
@@ -3825,7 +3756,7 @@
       if (!transcodeMode && !audioAutoChecked && !video.muted && (video.currentTime || 0) > 2.2) {
         audioAutoChecked = true;
         if (typeof video.webkitAudioDecodedByteCount === "number" && video.webkitAudioDecodedByteCount === 0) {
-          restartYPlayAt(maxConfirmedPos || rawCur, false, true);
+          restartYPlayAt(maxConfirmedPos || rawCur, false);
           return;
         }
       }
@@ -3847,10 +3778,9 @@
         maxConfirmedPos = 0;
         const curIdx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
         if (!isSystemStopped && curIdx >= 0 && curIdx + 1 < yplayItems.length) loadYPlay(curIdx + 1, true);
-      } else if (activeYPlayId && finalPos > 5 && errorRetries < 3) { errorRetries += 1; restartYPlayAt(finalPos, false, forceRemuxMode); }
+      } else if (activeYPlayId && finalPos > 5 && errorRetries < 3) { errorRetries += 1; restartYPlayAt(finalPos, false); }
     });
 
-    /* Fast Android TV 4-Way Remote + OK + Back Controller */
     function getDir(e) {
       if (e.key === "ArrowUp" || e.keyCode === 38 || e.keyCode === 19) return "UP";
       if (e.key === "ArrowDown" || e.keyCode === 40 || e.keyCode === 20) return "DOWN";
@@ -3873,7 +3803,6 @@
         return;
       }
 
-      /* 2-Box Ask Screen: Live TV focused by default on TV, Left/Right switches cleanly */
       if (launchOpen) {
         if (ok) {
           e.preventDefault();
@@ -3887,7 +3816,6 @@
         return;
       }
 
-      /* Android TV Settings Navigation: reaches Close, Back & all rows cleanly */
       if (settingsOpen) {
         const visibleHdr = [settingsBack, settingsClose].filter((b) => b && !b.classList.contains("hidden"));
         const rows = Array.from(settingsBody.querySelectorAll(".ms-row"));
@@ -3895,50 +3823,20 @@
         const rIdx = rows.indexOf(active);
 
         if (hIdx >= 0) {
-          if (dir === "DOWN" && rows.length > 0) {
-            e.preventDefault();
-            rows[0].focus({ preventScroll: true });
-            rows[0].scrollIntoView({ block: "nearest" });
-          } else if (dir === "LEFT" && hIdx > 0) {
-            e.preventDefault();
-            visibleHdr[hIdx - 1].focus({ preventScroll: true });
-          } else if (dir === "RIGHT" && hIdx < visibleHdr.length - 1) {
-            e.preventDefault();
-            visibleHdr[hIdx + 1].focus({ preventScroll: true });
-          } else if (dir === "UP") {
-            e.preventDefault();
-          } else if (ok) {
-            e.preventDefault();
-            active.click();
-          }
+          if (dir === "DOWN" && rows.length > 0) { e.preventDefault(); rows[0].focus({ preventScroll: true }); rows[0].scrollIntoView({ block: "nearest" }); }
+          else if (dir === "LEFT" && hIdx > 0) { e.preventDefault(); visibleHdr[hIdx - 1].focus({ preventScroll: true }); }
+          else if (dir === "RIGHT" && hIdx < visibleHdr.length - 1) { e.preventDefault(); visibleHdr[hIdx + 1].focus({ preventScroll: true }); }
+          else if (dir === "UP") { e.preventDefault(); }
+          else if (ok) { e.preventDefault(); active.click(); }
           return;
         }
 
         if (rIdx >= 0) {
-          if (dir === "DOWN") {
-            e.preventDefault();
-            if (rIdx < rows.length - 1) {
-              rows[rIdx + 1].focus({ preventScroll: true });
-              rows[rIdx + 1].scrollIntoView({ block: "nearest" });
-            }
-          } else if (dir === "UP") {
-            e.preventDefault();
-            if (rIdx > 0) {
-              rows[rIdx - 1].focus({ preventScroll: true });
-              rows[rIdx - 1].scrollIntoView({ block: "nearest" });
-            } else {
-              settingsClose.focus({ preventScroll: true });
-            }
-          } else if (dir === "LEFT" && settingsView !== "root") {
-            e.preventDefault();
-            settingsGoBack();
-          } else if (dir === "RIGHT" && rows[rIdx].dataset.sub) {
-            e.preventDefault();
-            openSettingsSub(rows[rIdx].dataset.sub);
-          } else if (ok) {
-            e.preventDefault();
-            rows[rIdx].click();
-          }
+          if (dir === "DOWN") { e.preventDefault(); if (rIdx < rows.length - 1) { rows[rIdx + 1].focus({ preventScroll: true }); rows[rIdx + 1].scrollIntoView({ block: "nearest" }); } }
+          else if (dir === "UP") { e.preventDefault(); if (rIdx > 0) { rows[rIdx - 1].focus({ preventScroll: true }); rows[rIdx - 1].scrollIntoView({ block: "nearest" }); } else { settingsClose.focus({ preventScroll: true }); } }
+          else if (dir === "LEFT" && settingsView !== "root") { e.preventDefault(); settingsGoBack(); }
+          else if (dir === "RIGHT" && rows[rIdx].dataset.sub) { e.preventDefault(); openSettingsSub(rows[rIdx].dataset.sub); }
+          else if (ok) { e.preventDefault(); rows[rIdx].click(); }
           return;
         }
 
@@ -3998,16 +3896,9 @@
           resetHudTimer(4200);
           const liveOrder = [menuBtn, settingsBtn, aspectBtn];
           const lIdx = liveOrder.indexOf(active);
-          if (dir === "RIGHT") {
-            e.preventDefault();
-            liveOrder[lIdx >= 0 ? Math.min(liveOrder.length - 1, lIdx + 1) : 0].focus({ preventScroll: true });
-          } else if (dir === "LEFT") {
-            e.preventDefault();
-            liveOrder[lIdx >= 0 ? Math.max(0, lIdx - 1) : 0].focus({ preventScroll: true });
-          } else if (ok) {
-            e.preventDefault();
-            (lIdx >= 0 ? liveOrder[lIdx] : menuBtn).click();
-          }
+          if (dir === "RIGHT") { e.preventDefault(); liveOrder[lIdx >= 0 ? Math.min(liveOrder.length - 1, lIdx + 1) : 0].focus({ preventScroll: true }); }
+          else if (dir === "LEFT") { e.preventDefault(); liveOrder[lIdx >= 0 ? Math.max(0, lIdx - 1) : 0].focus({ preventScroll: true }); }
+          else if (ok) { e.preventDefault(); (lIdx >= 0 ? liveOrder[lIdx] : menuBtn).click(); }
         }
         return;
       }
@@ -4061,7 +3952,6 @@
       if (dir || ok) { e.preventDefault(); (isCenterPlayReady() ? centerPlayBtn : menuBtn).focus({ preventScroll: true }); }
     }, true);
 
-    /* Formatting & Data Fetchers */
     function fmt(t) {
       if (!isFinite(t) || t < 0) return "00:00";
       const total = Math.floor(t), hrs = Math.floor(total / 3600), mins = Math.floor((total % 3600) / 60), secs = total % 60;
@@ -4179,8 +4069,7 @@
       }
     });
 
-    /* Init */
-    syncIcons(); applyAspectMode(0, false); renderLiveListPane(); renderYPlayListPane(); syncOrientationLayout(); resolveHighEntropyModel();
+    applyAspectMode(0, false); renderLiveListPane(); renderYPlayListPane(); syncOrientationLayout(); resolveHighEntropyModel();
 
     (async () => {
       const defMode = getDefaultStartupMode();
@@ -4214,7 +4103,6 @@
       await enterModeFromLaunch(defMode);
     })();
 
-    /* Poll /api/state only when SSE is disconnected */
     setInterval(() => {
       if (document.visibilityState !== "visible" || !navigator.onLine) return;
       if (!sseConnected) checkSystemStateFast();
