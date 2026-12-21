@@ -8,6 +8,19 @@
   <meta name="bingbot" content="noindex, nofollow, noarchive, nosnippet" />
   <meta name="referrer" content="no-referrer" />
   <title>YStream</title>
+  <script>
+    /* Frame-0 boot mode detection — prevents any 1s player flash before picker or default */
+    (function () {
+      var m = "";
+      try { m = localStorage.getItem("ystream_default_mode") || ""; } catch (e) {}
+      if (!m) {
+        var r = document.cookie.match(/(?:^|; )ystream_def_mode=([^;]*)/);
+        if (r) m = decodeURIComponent(r[1]);
+      }
+      m = (m === "live" || m === "yplay") ? m : "";
+      document.documentElement.className = m ? ("boot-" + m) : "boot-ask";
+    })();
+  </script>
   <link rel="preconnect" href="https://ystream.hiddencreator-account.workers.dev" />
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.11.12/dist/shaka-player.compiled.js"></script>
@@ -42,7 +55,29 @@
       display: none !important;
     }
 
-    /* Kill transitions briefly during orientation change to prevent flicker/stuck frames */
+    /* Frame-0 boot visibility guards */
+    html.boot-ask .stage,
+    html.boot-ask .portrait-info,
+    html.boot-live .stage,
+    html.boot-live .portrait-info,
+    html.boot-yplay .stage,
+    html.boot-yplay .portrait-info {
+      visibility: hidden;
+    }
+
+    html.boot-ask #launchScreen {
+      opacity: 1 !important;
+      pointer-events: auto !important;
+      transition: none !important;
+    }
+
+    html.boot-live #bootSplash,
+    html.boot-yplay #bootSplash {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* Suppress transitions briefly during mobile rotation for zero flicker */
     body.rotating *,
     body.rotating *::before,
     body.rotating *::after {
@@ -61,7 +96,7 @@
       user-select: none;
     }
 
-    /* Fullscreen Video Stage + Flicker-Free VLC Screen Modes */
+    /* Fullscreen Video Stage + Edge-Flush Video Clip */
     .stage {
       position: fixed;
       inset: 0;
@@ -78,40 +113,77 @@
       inset: 0;
       width: 100%;
       height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       overflow: hidden;
       background: #000;
     }
 
     video {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
       display: block;
       background: #000;
       border: 0 !important;
+      margin: 0;
+      padding: 0;
       opacity: 0;
+      max-width: none;
+      max-height: none;
     }
 
     video.has-frame { opacity: 1; }
     video.mode-fit { object-fit: contain; transform: none; }
-    video.mode-stretch { object-fit: fill; transform: none; }
-    video.mode-fill { object-fit: cover; transform: none; }
-    video.mode-zoom { object-fit: contain; transform: scale(1.25); transform-origin: center center; }
+    video.mode-stretch { width: 100% !important; height: 100% !important; object-fit: fill; transform: none; }
+    video.mode-fill { width: 100% !important; height: 100% !important; object-fit: cover; transform: none; }
+    video.mode-zoom { width: 100% !important; height: 100% !important; object-fit: contain; transform: scale(1.25); transform-origin: center center; }
 
-    /* Idle placeholder when YPlay menu is open before choosing a movie */
+    /* Brief 1-Second Splash for Default Mode Launch */
+    .boot-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 115;
+      background: #05070c;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.16s ease;
+    }
+
+    .boot-splash-ring {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(255, 255, 255, 0.18);
+      border-top-color: #ffffff;
+      animation: spinRing 0.72s linear infinite;
+    }
+
+    .boot-splash-text {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: #cbd5e1;
+      letter-spacing: 0.2px;
+    }
+
+    /* Idle YPlay placeholder with clickable Open Menu recovery button */
     .idle-stage-msg {
       position: absolute;
       inset: 0;
-      z-index: 10;
+      z-index: 14;
       background: #05070c;
       display: none;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 10px;
+      gap: 11px;
       padding: 20px;
       text-align: center;
       color: #cbd5e1;
+      cursor: pointer;
     }
 
     .idle-stage-msg.show {
@@ -119,11 +191,11 @@
     }
 
     .idle-icon {
-      width: 48px;
-      height: 48px;
+      width: 50px;
+      height: 50px;
       border-radius: 50%;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.16);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -131,8 +203,8 @@
     }
 
     .idle-title {
-      font-size: 0.96rem;
-      font-weight: 700;
+      font-size: 1rem;
+      font-weight: 800;
       color: #f8fafc;
     }
 
@@ -141,7 +213,29 @@
       color: #94a3b8;
     }
 
-    /* Full-Black Startup 2-Box Picker (Live TV / YPlay) */
+    .idle-menu-btn {
+      margin-top: 6px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1.5px solid rgba(255, 255, 255, 0.24);
+      color: #fff;
+      padding: 9px 18px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+
+    .idle-menu-btn:hover,
+    .idle-menu-btn:focus,
+    .idle-menu-btn:focus-visible {
+      background: rgba(255, 255, 255, 0.24) !important;
+      border-color: #ffffff !important;
+    }
+
+    /* Clean 2-Box Startup Picker (Live TV / YPlay only — NO default toggles here) */
     .launch-screen {
       position: fixed;
       inset: 0;
@@ -153,7 +247,7 @@
       padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.16s ease;
+      transition: opacity 0.14s ease;
     }
 
     .launch-screen.show {
@@ -163,7 +257,7 @@
 
     .launch-inner {
       width: 100%;
-      max-width: 760px;
+      max-width: 720px;
       display: flex;
       flex-direction: column;
       gap: 24px;
@@ -174,7 +268,7 @@
     }
 
     .launch-heading {
-      font-size: clamp(1.2rem, 2.8vw, 1.7rem);
+      font-size: clamp(1.22rem, 2.8vw, 1.72rem);
       font-weight: 800;
       letter-spacing: -0.3px;
       color: #f8fafc;
@@ -192,46 +286,27 @@
       gap: 20px;
     }
 
-    .launch-card {
-      background: rgba(255, 255, 255, 0.035);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 20px;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
-    }
-
-    .launch-card:hover,
-    .launch-card:focus-within {
-      border-color: rgba(255, 255, 255, 0.38);
-      background: rgba(255, 255, 255, 0.055);
-    }
-
     .launch-tile {
       width: 100%;
-      flex: 1;
-      background: transparent;
-      border: 1.5px solid transparent;
-      border-radius: 19px 19px 0 0;
-      padding: clamp(28px, 4.5vw, 44px) 22px clamp(22px, 3.6vw, 34px);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1.5px solid rgba(255, 255, 255, 0.13);
+      border-radius: 22px;
+      padding: clamp(32px, 5vw, 52px) 24px;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
+      gap: 15px;
       color: #fff;
       cursor: pointer;
       text-align: center;
-      transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.09s ease;
     }
 
     .launch-tile:hover,
     .launch-tile:focus,
     .launch-tile:focus-visible {
-      background: rgba(255, 255, 255, 0.085);
-      border-color: rgba(255, 255, 255, 0.92) !important;
-      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.095);
+      border-color: rgba(255, 255, 255, 0.94) !important;
     }
 
     .launch-tile:active {
@@ -239,31 +314,30 @@
     }
 
     .launch-icon {
-      width: 62px;
-      height: 62px;
+      width: 66px;
+      height: 66px;
       border-radius: 18px;
       display: flex;
       align-items: center;
       justify-content: center;
       background: rgba(255, 255, 255, 0.08);
       border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #f8fafc;
     }
 
-    .launch-card.live-card .launch-icon {
+    .launch-tile.live-tile .launch-icon {
       background: rgba(229, 9, 20, 0.14);
-      border-color: rgba(229, 9, 20, 0.38);
+      border-color: rgba(229, 9, 20, 0.4);
       color: #ff4752;
     }
 
-    .launch-card.yplay-card .launch-icon {
+    .launch-tile.yplay-tile .launch-icon {
       background: rgba(59, 130, 246, 0.14);
-      border-color: rgba(59, 130, 246, 0.38);
+      border-color: rgba(59, 130, 246, 0.4);
       color: #60a5fa;
     }
 
     .launch-name {
-      font-size: clamp(1.18rem, 2.4vw, 1.48rem);
+      font-size: clamp(1.22rem, 2.5vw, 1.54rem);
       font-weight: 800;
       letter-spacing: -0.2px;
       color: #ffffff;
@@ -273,72 +347,10 @@
       font-size: 0.78rem;
       font-weight: 700;
       color: #94a3b8;
-      padding: 3px 11px;
+      padding: 3px 12px;
       border-radius: 99px;
       background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-    }
-
-    .launch-toggle {
-      width: 100%;
-      background: rgba(0, 0, 0, 0.28);
-      border: 1.5px solid transparent;
-      border-top: 1px solid rgba(255, 255, 255, 0.09);
-      border-radius: 0 0 19px 19px;
-      padding: 13px 18px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      color: #cbd5e1;
-      font-size: 0.82rem;
-      font-weight: 700;
-      cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-    }
-
-    .launch-toggle:hover,
-    .launch-toggle:focus,
-    .launch-toggle:focus-visible {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.9) !important;
-      color: #ffffff;
-    }
-
-    .sw-track {
-      width: 40px;
-      height: 22px;
-      border-radius: 99px;
-      background: rgba(255, 255, 255, 0.18);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      position: relative;
-      flex-shrink: 0;
-      transition: background-color 0.16s ease, border-color 0.16s ease;
-    }
-
-    .sw-knob {
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
-      background: #e2e8f0;
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      transition: transform 0.16s ease, background-color 0.16s ease;
-    }
-
-    .launch-toggle[aria-checked="true"] {
-      color: #ffffff;
-    }
-
-    .launch-toggle[aria-checked="true"] .sw-track {
-      background: #e50914;
-      border-color: rgba(255, 255, 255, 0.36);
-    }
-
-    .launch-toggle[aria-checked="true"] .sw-knob {
-      transform: translateX(18px);
-      background: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.11);
     }
 
     @media (max-width: 640px), (orientation: portrait) {
@@ -347,20 +359,17 @@
         gap: 14px;
       }
       .launch-tile {
-        padding: 22px 18px 18px;
-        gap: 10px;
+        padding: 28px 20px;
+        gap: 11px;
       }
       .launch-icon {
-        width: 52px;
-        height: 52px;
-        border-radius: 14px;
-      }
-      .launch-toggle {
-        padding: 12px 16px;
+        width: 56px;
+        height: 56px;
+        border-radius: 15px;
       }
     }
 
-    /* Full-Black System Shutdown Alert Screen */
+    /* YouTube-Style No Internet / Network Issue Screen + Shutdown Alert Screen */
     .gate-screen {
       position: fixed;
       inset: 0;
@@ -372,12 +381,16 @@
       padding: 24px;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.14s ease;
     }
 
     .gate-screen.show {
       opacity: 1;
       pointer-events: auto;
+    }
+
+    #offlineScreen {
+      z-index: 9500;
+      background: #080b11;
     }
 
     .gate-card {
@@ -391,8 +404,8 @@
     }
 
     .gate-icon {
-      width: 56px;
-      height: 56px;
+      width: 58px;
+      height: 58px;
       margin: 0 auto 16px;
       border-radius: 50%;
       background: rgba(229, 9, 20, 0.14);
@@ -401,6 +414,12 @@
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+
+    .gate-icon.net-icon {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.24);
+      color: #f8fafc;
     }
 
     .gate-badge {
@@ -418,7 +437,7 @@
     }
 
     .gate-title {
-      font-size: 1.38rem;
+      font-size: 1.32rem;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.2px;
@@ -429,6 +448,45 @@
       color: #94a3b8;
       margin-top: 8px;
       line-height: 1.48;
+    }
+
+    .gate-actions {
+      margin-top: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .gate-btn {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1.5px solid rgba(255, 255, 255, 0.24);
+      color: #fff;
+      padding: 10px 20px;
+      border-radius: 11px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .gate-btn.primary {
+      background: #e50914;
+      border-color: #e50914;
+    }
+
+    .gate-btn:hover,
+    .gate-btn:focus,
+    .gate-btn:focus-visible {
+      border-color: #ffffff !important;
+      background: rgba(255, 255, 255, 0.26) !important;
+    }
+
+    .gate-btn.primary:hover,
+    .gate-btn.primary:focus,
+    .gate-btn.primary:focus-visible {
+      background: #ff1e29 !important;
+      border-color: #ffffff !important;
     }
 
     /* Clean White Center Loader Ring */
@@ -447,7 +505,6 @@
       z-index: 21;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.14s ease;
     }
 
     .center-loader.show {
@@ -473,7 +530,7 @@
     .hud-toast {
       position: fixed;
       left: 50%;
-      z-index: 200;
+      z-index: 9998;
       background: rgba(12, 16, 24, 0.95);
       border: 1px solid rgba(255, 255, 255, 0.26);
       color: #fff;
@@ -485,26 +542,20 @@
       text-align: center;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.14s ease, transform 0.14s ease;
+      transition: opacity 0.12s ease;
     }
 
     .exit-toast {
       bottom: 34px;
-      transform: translate3d(-50%, 10px, 0);
-    }
-    .exit-toast.show {
-      opacity: 1;
       transform: translate3d(-50%, 0, 0);
     }
+    .exit-toast.show { opacity: 1; }
 
     .hud-toast {
       top: 15%;
-      transform: translate3d(-50%, -6px, 0);
-    }
-    .hud-toast.show {
-      opacity: 1;
       transform: translate3d(-50%, 0, 0);
     }
+    .hud-toast.show { opacity: 1; }
 
     /* Subtitle Overlay */
     .sub-overlay {
@@ -545,13 +596,12 @@
       z-index: 18;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.12s ease;
     }
     .seek-flash.left { left: 12%; }
     .seek-flash.right { right: 12%; }
     .seek-flash.show { opacity: 1; }
 
-    /* Professional Stream Error & 5-Second Countdown Box */
+    /* Stream Error & 5-Second Auto-Switch Card */
     .player-error {
       position: absolute;
       inset: 0;
@@ -563,7 +613,6 @@
       padding: 20px;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.16s ease;
     }
     .player-error.show { opacity: 1; pointer-events: auto; }
     .err-card {
@@ -588,7 +637,7 @@
       font-size: 0.82rem;
       font-weight: 800;
     }
-    .err-actions { margin-top: 16px; display: flex; justify-content: center; gap: 10px; }
+    .err-actions { margin-top: 16px; display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
     .err-btn {
       background: rgba(255, 255, 255, 0.14);
       color: #fff;
@@ -598,7 +647,6 @@
       font-weight: 700;
       border: 1.5px solid transparent;
       cursor: pointer;
-      transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
     }
 
     /* Unified Fullscreen Player HUD */
@@ -619,7 +667,7 @@
       padding: clamp(16px, 2.8vw, 28px);
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.16s ease;
+      transition: opacity 0.14s ease;
     }
 
     .hud.visible {
@@ -643,6 +691,13 @@
       flex: 1;
     }
 
+    .hud-top-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
     .icon-btn {
       width: 44px;
       height: 44px;
@@ -655,7 +710,6 @@
       justify-content: center;
       cursor: pointer;
       flex-shrink: 0;
-      transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
     }
 
     .hud-meta { min-width: 0; }
@@ -755,35 +809,12 @@
       border-right: 1px solid rgba(255, 255, 255, 0.16);
     }
 
-    .dish-info {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
+    .dish-info { display: flex; flex-direction: column; gap: 3px; }
+    .dish-name { font-size: clamp(0.95rem, 2vw, 1.2rem); font-weight: 800; color: #fff; }
+    .dish-live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: #cbd5e1; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-    .dish-name {
-      font-size: clamp(0.95rem, 2vw, 1.2rem);
-      font-weight: 800;
-      color: #fff;
-    }
-
-    .dish-live {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.72rem;
-      font-weight: 700;
-      color: #cbd5e1;
-    }
-
-    .live-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--accent);
-    }
-
-    /* Sharp Clean Center Play/Pause Button (No background shadow) */
+    /* Clean Center Play/Pause Button (No shadow) */
     .center-play-btn {
       position: absolute;
       top: 50%;
@@ -801,7 +832,6 @@
       cursor: pointer;
       z-index: 20;
       opacity: 1;
-      transition: opacity 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
     }
 
     .center-play-btn.loading-hide {
@@ -812,7 +842,7 @@
     .center-play-btn:focus,
     .center-play-btn:focus-visible,
     .center-play-btn:hover {
-      background: rgba(24, 30, 44, 0.92) !important;
+      background: rgba(24, 30, 44, 0.94) !important;
       border-color: #ffffff !important;
     }
 
@@ -858,7 +888,6 @@
       border-radius: 99px;
       background: rgba(255, 255, 255, 0.28);
       overflow: hidden;
-      transition: height 0.1s ease, background-color 0.1s ease;
     }
 
     .yt-track-wrap:focus .yt-track-bg,
@@ -944,10 +973,9 @@
       gap: 6px;
       min-height: 38px;
       cursor: pointer;
-      transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
     }
 
-    /* Subtle Press Animation (No Bubble Bounce) */
+    /* Subtle Press Animation */
     .icon-btn:active,
     .ctrl-btn:active,
     .err-btn:active,
@@ -955,12 +983,13 @@
     .d-tab:active,
     .d-item:active,
     .def-opt:active,
-    .pt-chip:active {
+    .gate-btn:active,
+    .ms-row:active {
       transform: scale(0.97) !important;
       opacity: 0.88;
     }
 
-    /* Popover Menus */
+    /* Popover Menus (Desktop / TV) */
     .pop-wrap { position: relative; }
 
     .pop-menu {
@@ -980,7 +1009,6 @@
       opacity: 0;
       transform: translateY(6px);
       pointer-events: none;
-      transition: opacity 0.12s ease, transform 0.12s ease;
       z-index: 40;
     }
 
@@ -1001,7 +1029,6 @@
       font-weight: 700;
       color: #cbd5e1;
       cursor: pointer;
-      transition: background-color 0.1s ease, border-color 0.1s ease;
     }
 
     .pop-opt.active {
@@ -1009,28 +1036,146 @@
       color: #fff;
     }
 
-    /* Mobile Portrait YouTube-Style Title & Metadata Panel (Hidden on TV/Landscape) */
+    /* YouTube-Style Mobile Player Settings Bottom Sheet */
+    .mob-sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 160;
+      background: rgba(0, 0, 0, 0.62);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+
+    .mob-sheet-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .mob-sheet {
+      position: fixed;
+      left: 50%;
+      bottom: 0;
+      transform: translate3d(-50%, 104%, 0);
+      width: min(440px, 96vw);
+      max-height: 76vh;
+      z-index: 170;
+      background: #121620;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-bottom: none;
+      border-radius: 18px 18px 0 0;
+      display: flex;
+      flex-direction: column;
+      padding-bottom: max(10px, env(safe-area-inset-bottom));
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      overflow: hidden;
+    }
+
+    .mob-sheet.open {
+      transform: translate3d(-50%, 0, 0);
+    }
+
+    .mob-sheet-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .mob-sheet-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ms-icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .mob-sheet-title {
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: #fff;
+    }
+
+    .mob-sheet-body {
+      overflow-y: auto;
+      padding: 6px 8px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ms-row {
+      width: 100%;
+      background: transparent;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 12px;
+      color: #f8fafc;
+      font-size: 0.88rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .ms-row:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .ms-row-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .ms-row-val {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #94a3b8;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .ms-row.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+    }
+
+    .ms-check {
+      color: #ff4752;
+      font-weight: 900;
+    }
+
+    /* Mobile Portrait YouTube-Style Title Panel (ZERO buttons outside player!) */
     .portrait-info {
       display: none;
       background: #090c12;
       border-bottom: 1px solid var(--border);
-      padding: 12px 14px 10px;
+      padding: 12px 14px;
       flex-shrink: 0;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .pt-top {
-      display: flex;
       align-items: flex-start;
       justify-content: space-between;
       gap: 10px;
     }
 
-    .pt-meta {
-      min-width: 0;
-      flex: 1;
-    }
+    .pt-meta { min-width: 0; flex: 1; }
 
     .pt-title-row {
       display: flex;
@@ -1098,28 +1243,7 @@
       animation: spinRing 0.85s linear infinite;
     }
 
-    .pt-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .pt-chip {
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #f1f5f9;
-      padding: 6px 12px;
-      border-radius: 99px;
-      font-size: 0.74rem;
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-    }
-
-    /* Left Slide-Over Side Drawer (No Branding, Corner-Safe Spacing) */
+    /* Left Slide-Over Side Drawer (Fast TV D-Pad + Startup Default Footer) */
     .drawer-backdrop {
       position: fixed;
       inset: 0;
@@ -1127,7 +1251,7 @@
       background: rgba(0, 0, 0, 0.62);
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.18s ease;
+      transition: opacity 0.14s ease;
     }
 
     .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
@@ -1144,7 +1268,7 @@
       display: flex;
       flex-direction: column;
       transform: translate3d(-102%, 0, 0);
-      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: transform 0.14s ease-out;
       backface-visibility: hidden;
     }
 
@@ -1156,10 +1280,7 @@
       flex-shrink: 0;
     }
 
-    .drawer-tabs {
-      display: flex;
-      gap: 10px;
-    }
+    .drawer-tabs { display: flex; gap: 10px; }
 
     .d-tab {
       flex: 1;
@@ -1199,7 +1320,6 @@
       padding: 14px 16px 18px 18px;
     }
 
-    /* Compact Startup Default Bar at Bottom of Drawer */
     .drawer-foot {
       flex-shrink: 0;
       border-top: 1px solid var(--border);
@@ -1211,18 +1331,8 @@
       background: rgba(7, 10, 16, 0.94);
     }
 
-    .def-label {
-      font-size: 0.72rem;
-      font-weight: 700;
-      color: var(--muted);
-      white-space: nowrap;
-    }
-
-    .def-group {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
+    .def-label { font-size: 0.72rem; font-weight: 700; color: var(--muted); white-space: nowrap; }
+    .def-group { display: flex; align-items: center; gap: 5px; }
 
     .def-opt {
       background: rgba(255, 255, 255, 0.06);
@@ -1233,7 +1343,6 @@
       font-size: 0.72rem;
       font-weight: 700;
       cursor: pointer;
-      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     }
 
     .def-opt.active {
@@ -1241,11 +1350,7 @@
       color: #ffffff;
     }
 
-    .list-pane {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
+    .list-pane { display: flex; flex-direction: column; gap: 8px; }
 
     .d-item {
       background: var(--card);
@@ -1258,6 +1363,7 @@
       justify-content: space-between;
       gap: 11px;
       cursor: pointer;
+      contain: layout style;
     }
 
     .d-item.active {
@@ -1265,13 +1371,7 @@
       border-color: rgba(255, 255, 255, 0.24);
     }
 
-    .d-item-left {
-      display: flex;
-      align-items: center;
-      gap: 11px;
-      min-width: 0;
-      flex: 1;
-    }
+    .d-item-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
 
     .ch-logo {
       width: 46px;
@@ -1367,7 +1467,7 @@
       color: #fca5a5;
     }
 
-    /* Clean White Focus Styles */
+    /* Crisp Instant Focus Styles (Fast Android TV Remote Feel) */
     .icon-btn:focus,
     .icon-btn:focus-visible,
     .icon-btn:hover,
@@ -1377,8 +1477,8 @@
     .err-btn:focus,
     .err-btn:focus-visible,
     .err-btn:hover {
-      background: rgba(255, 255, 255, 0.22) !important;
-      border-color: rgba(255, 255, 255, 0.85) !important;
+      background: rgba(255, 255, 255, 0.24) !important;
+      border-color: rgba(255, 255, 255, 0.92) !important;
     }
 
     .pop-opt:focus,
@@ -1393,67 +1493,55 @@
     .def-opt:focus,
     .def-opt:focus-visible,
     .def-opt:hover {
-      background: rgba(255, 255, 255, 0.2) !important;
-      border-color: rgba(255, 255, 255, 0.85) !important;
+      background: rgba(255, 255, 255, 0.22) !important;
+      border-color: rgba(255, 255, 255, 0.92) !important;
     }
 
-    /* Handheld Mobile Touch Layout Adjustments (Landscape Fullscreen) */
+    /* Mobile Client Rules (BOTH Vertical & Landscape use Top-Right Settings Sheet!) */
+    body.mobile-client #aspectBtn,
+    body.mobile-client #langWrap,
+    body.mobile-client #subWrap,
+    body.mobile-client #qualWrap,
+    body.mobile-client #speedWrap {
+      display: none !important;
+    }
+
     body.mobile-client .hud {
       padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
+    body.mobile-client .icon-btn {
+      width: 38px;
+      height: 38px;
+    }
     body.mobile-client .dish-osd {
-      padding: 7px 12px;
+      padding: 6px 11px;
       border-radius: 12px;
-      gap: 10px;
+      gap: 9px;
     }
     body.mobile-client .dish-num {
-      font-size: 1.45rem;
-      padding-right: 10px;
+      font-size: 1.35rem;
+      padding-right: 9px;
     }
-    body.mobile-client .dish-name {
-      font-size: 0.9rem;
-    }
-    body.mobile-client .hud-title {
-      font-size: 0.96rem;
-    }
-    body.mobile-client .hud-sub {
-      font-size: 0.72rem;
-    }
-    body.mobile-client .ingest-badge {
-      width: 60px;
-      height: 60px;
-    }
-    body.mobile-client .ingest-text {
-      font-size: 0.58rem;
-    }
-    body.mobile-client .ingest-pct {
-      font-size: 0.62rem;
-    }
-    body.mobile-client .controls-row {
-      gap: 6px;
-    }
-    body.mobile-client .ctrl-grp {
-      gap: 6px;
-    }
+    body.mobile-client .dish-name { font-size: 0.86rem; }
+    body.mobile-client .hud-title { font-size: 0.94rem; }
+    body.mobile-client .hud-sub { font-size: 0.7rem; }
+    body.mobile-client .ingest-badge { width: 56px; height: 56px; }
+    body.mobile-client .ingest-text { font-size: 0.56rem; }
+    body.mobile-client .ingest-pct { font-size: 0.6rem; }
+    body.mobile-client .controls-row { justify-content: flex-end; }
     body.mobile-client .ctrl-btn {
-      padding: 7px 10px;
+      padding: 6px 11px;
       font-size: 0.76rem;
-      min-height: 36px;
+      min-height: 34px;
       border-radius: 9px;
     }
-    body.mobile-client .side-drawer {
-      width: min(340px, 85vw);
-    }
-    body.mobile-client .yt-track-wrap {
-      height: 40px;
-    }
-    body.mobile-client .sub-overlay {
-      bottom: 18%;
-    }
+    body.mobile-client .side-drawer { width: min(340px, 85vw); }
+    body.mobile-client .yt-track-wrap { height: 36px; }
+    body.mobile-client .sub-overlay { bottom: 18%; }
 
     /* =========================================================================
        MOBILE PORTRAIT YOUTUBE-STYLE VERTICAL LAYOUT
-       (Video pinned top 16:9 -> Title & chips -> Docked Live TV / YPlay list)
+       (16:9 video pinned top -> Clean title block -> Docked Live TV / YPlay list)
     ========================================================================= */
     body.mobile-portrait {
       display: flex;
@@ -1471,100 +1559,52 @@
       height: auto;
       aspect-ratio: 16 / 9;
       flex: 0 0 auto;
-      overflow: visible;
+      overflow: hidden;
       z-index: 20;
     }
 
     body.mobile-portrait .hud {
       padding: 8px 10px;
-      justify-content: flex-end;
+      justify-content: space-between;
     }
 
-    body.mobile-portrait .hud-top {
+    body.mobile-portrait #menuBtn,
+    body.mobile-portrait #hudMeta,
+    body.mobile-portrait #dishOsd,
+    body.mobile-portrait #hudIngestBadge {
       display: none !important;
     }
 
-    body.mobile-portrait .center-play-btn {
-      width: 48px;
-      height: 48px;
+    body.mobile-portrait .hud-top {
+      justify-content: flex-end;
     }
 
-    body.mobile-portrait .center-loader {
-      width: 44px;
-      height: 44px;
+    body.mobile-portrait .icon-btn {
+      width: 34px;
+      height: 34px;
     }
 
-    body.mobile-portrait .center-loader::after {
-      width: 24px;
-      height: 24px;
-    }
+    body.mobile-portrait .center-play-btn { width: 48px; height: 48px; }
+    body.mobile-portrait .center-loader { width: 44px; height: 44px; }
+    body.mobile-portrait .center-loader::after { width: 24px; height: 24px; }
+    body.mobile-portrait .hud-bottom { gap: 4px; }
+    body.mobile-portrait .yt-progress-row { gap: 8px; }
+    body.mobile-portrait .yt-track-wrap { height: 24px; }
+    body.mobile-portrait .time-lbl { font-size: 0.7rem; min-width: 38px; }
+    body.mobile-portrait .ctrl-btn { padding: 4px 9px; font-size: 0.72rem; min-height: 28px; border-radius: 8px; }
+    body.mobile-portrait .sub-overlay { bottom: 10%; left: 5%; right: 5%; }
+    body.mobile-portrait .sub-text { font-size: 0.8rem; padding: 3px 9px; }
 
-    body.mobile-portrait .hud-bottom {
-      gap: 6px;
-    }
-
-    body.mobile-portrait .yt-progress-row {
-      gap: 8px;
-    }
-
-    body.mobile-portrait .yt-track-wrap {
-      height: 26px;
-    }
-
-    body.mobile-portrait .time-lbl {
-      font-size: 0.7rem;
-      min-width: 38px;
-    }
-
-    body.mobile-portrait .ctrl-btn {
-      padding: 5px 8px;
-      font-size: 0.7rem;
-      min-height: 30px;
-      border-radius: 8px;
-    }
-
-    body.mobile-portrait #aspectBtn {
-      display: none;
-    }
-
-    body.mobile-portrait .pop-menu {
-      bottom: 36px;
-      max-height: 145px;
-    }
-
-    body.mobile-portrait .sub-overlay {
-      bottom: 10%;
-      left: 5%;
-      right: 5%;
-    }
-
-    body.mobile-portrait .sub-text {
-      font-size: 0.8rem;
-      padding: 3px 9px;
-    }
-
-    body.mobile-portrait .player-error {
-      padding: 10px;
-    }
-
-    body.mobile-portrait .err-card {
-      padding: 14px 12px;
-      border-radius: 12px;
-    }
-
+    body.mobile-portrait .player-error { padding: 10px; }
+    body.mobile-portrait .err-card { padding: 14px 12px; border-radius: 12px; }
     body.mobile-portrait .err-title { font-size: 0.9rem; }
     body.mobile-portrait .err-msg { font-size: 0.74rem; margin-top: 4px; }
     body.mobile-portrait .err-countdown { margin-top: 8px; padding: 3px 10px; font-size: 0.72rem; }
     body.mobile-portrait .err-actions { margin-top: 10px; }
     body.mobile-portrait .err-btn { padding: 6px 14px; font-size: 0.76rem; }
 
-    body.mobile-portrait .portrait-info {
-      display: flex;
-    }
-
-    body.mobile-portrait .drawer-backdrop {
-      display: none !important;
-    }
+    body.mobile-portrait .portrait-info { display: flex; }
+    body.mobile-portrait .drawer-backdrop { display: none !important; }
 
     body.mobile-portrait .side-drawer {
       position: relative;
@@ -1581,43 +1621,35 @@
       transition: none !important;
     }
 
-    body.mobile-portrait .drawer-head {
-      padding: 10px 14px;
-    }
-
-    body.mobile-portrait .d-tab {
-      padding: 9px 10px;
-      font-size: 0.84rem;
-    }
-
-    body.mobile-portrait .drawer-scroll {
-      padding: 10px 12px 14px;
-    }
-
-    body.mobile-portrait .drawer-foot {
-      padding: 9px 14px max(10px, env(safe-area-inset-bottom));
-    }
-
-    body.mobile-portrait .hud-toast {
-      top: 10px;
-      font-size: 0.76rem;
-      padding: 7px 14px;
-    }
+    body.mobile-portrait .drawer-head { padding: 10px 14px; }
+    body.mobile-portrait .d-tab { padding: 9px 10px; font-size: 0.84rem; }
+    body.mobile-portrait .drawer-scroll { padding: 10px 12px 14px; }
+    body.mobile-portrait .drawer-foot { padding: 9px 14px max(10px, env(safe-area-inset-bottom)); }
+    body.mobile-portrait .hud-toast { top: 10px; font-size: 0.76rem; padding: 7px 14px; }
+    body.mobile-portrait .idle-stage-msg { gap: 6px; padding: 12px; }
+    body.mobile-portrait .idle-icon { width: 38px; height: 38px; }
+    body.mobile-portrait .idle-title { font-size: 0.86rem; }
+    body.mobile-portrait .idle-sub { font-size: 0.72rem; }
+    body.mobile-portrait .idle-menu-btn { display: none; }
   </style>
 </head>
 <body>
   <div class="stage" id="stage" tabindex="-1">
-    <div class="video-clip">
+    <div id="videoClip" class="video-clip">
       <video id="video" class="mode-fit" tabindex="-1" playsinline preload="auto"></video>
     </div>
 
-    <!-- Idle placeholder when YPlay list is opened before picking a movie -->
-    <div id="idleStageMsg" class="idle-stage-msg">
+    <!-- Idle YPlay screen with clickable Open Menu recovery button -->
+    <div id="idleStageMsg" class="idle-stage-msg" onclick="openDrawer('yplay');">
       <div class="idle-icon">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8H4Z"/><path d="m4 11-.88-2.87a2 2 0 0 1 1.33-2.5l11.48-3.5a2 2 0 0 1 2.5 1.32l.87 2.87L4 11.01Z"/></svg>
       </div>
       <div id="idleStageTitle" class="idle-title">Select a movie from YPlay</div>
-      <div id="idleStageSub" class="idle-sub">Choose an item from the list to begin playback</div>
+      <div id="idleStageSub" class="idle-sub">Choose a movie from the list to begin playback</div>
+      <button id="idleMenuBtn" class="idle-menu-btn" tabindex="0" onclick="event.stopPropagation(); openDrawer('yplay');">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <span>Open Menu</span>
+      </button>
     </div>
 
     <!-- Clean White Center Loader Ring -->
@@ -1648,9 +1680,10 @@
       <div class="hud-top">
         <div class="hud-top-left">
           <button id="menuBtn" class="icon-btn" aria-label="Menu" onclick="event.stopPropagation(); openDrawer();">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
             </svg>
           </button>
           <div class="hud-meta hidden" id="hudMeta">
@@ -1659,23 +1692,33 @@
           </div>
         </div>
 
-        <!-- Top-Right Circular Status Indicator (Storing XX% / Direct play — YPlay Only) -->
-        <div id="hudIngestBadge" class="ingest-badge hidden">
-          <span id="hudIngestText" class="ingest-text">Storing</span>
-          <span id="hudIngestPct" class="ingest-pct hidden">0%</span>
-        </div>
-
-        <!-- Big DTH Dish Channel Banner (Live TV Only) -->
-        <div id="dishOsd" class="dish-osd">
-          <div id="dishNum" class="dish-num">02</div>
-          <div class="dish-info">
-            <div id="dishName" class="dish-name">Vijay TV</div>
-            <div class="dish-live"><span class="live-dot"></span> <span>LIVE</span></div>
+        <div id="hudTopRight" class="hud-top-right">
+          <!-- Top-Right Circular Status Indicator (Storing XX% / Direct play — YPlay Only) -->
+          <div id="hudIngestBadge" class="ingest-badge hidden">
+            <span id="hudIngestText" class="ingest-text">Storing</span>
+            <span id="hudIngestPct" class="ingest-pct hidden">0%</span>
           </div>
+
+          <!-- Big DTH Dish Channel Banner (Live TV Only) -->
+          <div id="dishOsd" class="dish-osd">
+            <div id="dishNum" class="dish-num">02</div>
+            <div class="dish-info">
+              <div id="dishName" class="dish-name">Vijay TV</div>
+              <div class="dish-live"><span class="live-dot"></span> <span>LIVE</span></div>
+            </div>
+          </div>
+
+          <!-- Mobile-Only Top-Right Settings Gear (Both Vertical & Landscape) -->
+          <button id="mobSettingsBtn" class="icon-btn hidden" aria-label="Player Settings" onclick="event.stopPropagation(); openMobSettings();">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
         </div>
       </div>
 
-      <!-- Sharp Clean Center Play/Pause (YPlay Only) -->
+      <!-- Clean Center Play/Pause (YPlay Only) -->
       <button id="centerPlayBtn" class="center-play-btn hidden" onclick="event.stopPropagation(); toggleVodPlay();"></button>
 
       <div class="hud-bottom" onclick="event.stopPropagation()">
@@ -1694,12 +1737,11 @@
 
         <div class="controls-row">
           <div class="ctrl-grp" id="leftCtrlGrp">
-            <!-- VLC-Style Single Screen Fit/Stretch/Fill/Zoom Cycle Button (Bottom-Left Position) -->
+            <!-- VLC-Style Single Screen Fit/Stretch/Fill/Zoom Cycle Button (TV/Desktop; Mobile keeps it inside Settings) -->
             <button id="aspectBtn" class="ctrl-btn" aria-label="Screen Mode" onclick="cycleAspectMode();">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h10M7 15h10"/></svg>
               <span id="aspectLbl">Fit</span>
             </button>
-            <button id="muteBtn" class="ctrl-btn hidden" onclick="toggleMute();"></button>
           </div>
 
           <div class="ctrl-grp" id="rightCtrlGrp">
@@ -1733,73 +1775,95 @@
     </div>
   </div>
 
-  <!-- Mobile Portrait YouTube-Style Title & Actions Panel -->
+  <!-- Mobile Portrait YouTube-Style Title Block (Zero player buttons outside player) -->
   <section id="portraitInfo" class="portrait-info" aria-label="Now Playing Info">
-    <div class="pt-top">
-      <div class="pt-meta">
-        <div class="pt-title-row">
-          <div id="ptTitle" class="pt-title">Live TV</div>
-          <span id="ptLivePill" class="pt-live-pill"><span class="live-dot"></span>LIVE</span>
-        </div>
-        <div id="ptSub" class="pt-sub">#01 • Live TV</div>
+    <div class="pt-meta">
+      <div class="pt-title-row">
+        <div id="ptTitle" class="pt-title">Live TV</div>
+        <span id="ptLivePill" class="pt-live-pill"><span class="live-dot"></span>LIVE</span>
       </div>
-      <div id="ptIngestPill" class="pt-ingest-pill hidden">
-        <span id="ptIngestSpin" class="pt-spin hidden"></span>
-        <span id="ptIngestTxt">Storing 0%</span>
-      </div>
+      <div id="ptSub" class="pt-sub">#01 • Live TV</div>
     </div>
-    <div class="pt-actions">
-      <button class="pt-chip" onclick="cycleAspectMode();">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h10M7 15h10"/></svg>
-        <span id="ptAspectLbl">Fit</span>
-      </button>
-      <button class="pt-chip" onclick="toggleMobileLandscapeFullscreen();">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-        <span>Full</span>
-      </button>
+    <div id="ptIngestPill" class="pt-ingest-pill hidden">
+      <span id="ptIngestSpin" class="pt-spin hidden"></span>
+      <span id="ptIngestTxt">Storing 0%</span>
     </div>
   </section>
+
+  <!-- YouTube-Style Mobile Player Settings Bottom Sheet -->
+  <div id="mobSheetBackdrop" class="mob-sheet-backdrop" onclick="closeMobSettings();"></div>
+  <div id="mobSettingsSheet" class="mob-sheet" role="dialog" aria-modal="true" aria-label="Player Settings">
+    <div id="mobSheetHeader" class="mob-sheet-header">
+      <div class="mob-sheet-left">
+        <button id="mobSheetBack" class="ms-icon-btn hidden" aria-label="Back" onclick="mobSettingsBack();">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <span id="mobSheetTitle" class="mob-sheet-title">Settings</span>
+      </div>
+      <button id="mobSheetClose" class="ms-icon-btn" aria-label="Close" onclick="closeMobSettings();">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="mobSheetBody" class="mob-sheet-body"></div>
+  </div>
 
   <!-- Double-Back Exit Toast & Status Popup Alert Pill -->
   <div id="exitToast" class="exit-toast">Press Back again to exit</div>
   <div id="hudToast" class="hud-toast">Screen: Fit</div>
 
-  <!-- 2-Box Startup Picker (Live TV / YPlay) with Per-Device "Set as default" Toggles -->
+  <!-- Brief 1-Second Splash for Default Mode Launch -->
+  <div id="bootSplash" class="boot-splash" aria-hidden="true">
+    <div class="boot-splash-ring"></div>
+    <div id="bootSplashText" class="boot-splash-text">Opening...</div>
+  </div>
+
+  <!-- Clean 2-Box Startup Picker (No Set Default toggles here; set in Menu footer) -->
   <div id="launchScreen" class="launch-screen" role="dialog" aria-modal="true" aria-label="Choose Startup Mode">
     <div class="launch-inner">
       <div class="launch-header">
         <div class="launch-heading">Choose what to open</div>
-        <div class="launch-caption">Pick a mode or set a default for this device</div>
+        <div class="launch-caption">Select Live TV or YPlay</div>
       </div>
 
       <div class="launch-grid">
-        <div class="launch-card live-card">
-          <button id="launchLiveBtn" class="launch-tile" tabindex="0" onclick="enterModeFromLaunch('live');">
-            <div class="launch-icon">
-              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg>
-            </div>
-            <div class="launch-name">Live TV</div>
-            <div id="launchLiveCount" class="launch-count">Channels</div>
-          </button>
-          <button id="defLiveToggle" class="launch-toggle" role="switch" aria-checked="false" tabindex="0" onclick="toggleDefaultMode('live');">
-            <span>Set as default</span>
-            <span class="sw-track"><span class="sw-knob"></span></span>
-          </button>
-        </div>
+        <button id="launchLiveBtn" class="launch-tile live-tile" tabindex="0" onclick="enterModeFromLaunch('live');">
+          <div class="launch-icon">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg>
+          </div>
+          <div class="launch-name">Live TV</div>
+          <div id="launchLiveCount" class="launch-count">Channels</div>
+        </button>
 
-        <div class="launch-card yplay-card">
-          <button id="launchYPlayBtn" class="launch-tile" tabindex="0" onclick="enterModeFromLaunch('yplay');">
-            <div class="launch-icon">
-              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8H4Z"/><path d="m4 11-.88-2.87a2 2 0 0 1 1.33-2.5l11.48-3.5a2 2 0 0 1 2.5 1.32l.87 2.87L4 11.01Z"/></svg>
-            </div>
-            <div class="launch-name">YPlay</div>
-            <div id="launchYPlayCount" class="launch-count">Movies</div>
-          </button>
-          <button id="defYPlayToggle" class="launch-toggle" role="switch" aria-checked="false" tabindex="0" onclick="toggleDefaultMode('yplay');">
-            <span>Set as default</span>
-            <span class="sw-track"><span class="sw-knob"></span></span>
-          </button>
-        </div>
+        <button id="launchYPlayBtn" class="launch-tile yplay-tile" tabindex="0" onclick="enterModeFromLaunch('yplay');">
+          <div class="launch-icon">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8H4Z"/><path d="m4 11-.88-2.87a2 2 0 0 1 1.33-2.5l11.48-3.5a2 2 0 0 1 2.5 1.32l.87 2.87L4 11.01Z"/></svg>
+          </div>
+          <div class="launch-name">YPlay</div>
+          <div id="launchYPlayCount" class="launch-count">Movies</div>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- YouTube-Style No Internet / Network Error Screen -->
+  <div id="offlineScreen" class="gate-screen" role="alertdialog" aria-modal="true" aria-labelledby="offlineTitle">
+    <div class="gate-card">
+      <div class="gate-icon net-icon">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="1" y1="1" x2="23" y2="23"></line>
+          <path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"></path>
+          <path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"></path>
+          <path d="M10.71 5.05A16 16 0 0 1 22.58 9"></path>
+          <path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"></path>
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+          <line x1="12" y1="20" x2="12.01" y2="20"></line>
+        </svg>
+      </div>
+      <div id="offlineTitle" class="gate-title">No internet connection</div>
+      <div id="offlineDesc" class="gate-desc">You're offline. Check your connection and try again.</div>
+      <div class="gate-actions">
+        <button id="offlineRetryBtn" class="gate-btn primary" tabindex="0" onclick="retryFromOffline();">Try Again</button>
+        <button id="offlineWifiBtn" class="gate-btn hidden" tabindex="0" onclick="openWifiSettings();">Open Wi-Fi Settings</button>
       </div>
     </div>
   </div>
@@ -1839,7 +1903,7 @@
       <div id="yplayListPane" class="list-pane hidden"></div>
     </div>
     <div class="drawer-foot">
-      <span class="def-label">Startup</span>
+      <span class="def-label">Startup Default</span>
       <div class="def-group">
         <button id="defOptAsk" class="def-opt" data-def="" onclick="setDefaultStartupMode('', true);">Ask</button>
         <button id="defOptLive" class="def-opt" data-def="live" onclick="setDefaultStartupMode('live', true);">Live TV</button>
@@ -1847,7 +1911,7 @@
       </div>
     </div>
   </aside>
-
+  <!-- === PASTE PART 2 RIGHT BELOW THIS LINE === -->
   <script>
     const WORKER_URL = "https://ystream.hiddencreator-account.workers.dev";
     let DIRECT_STREAM_URL = WORKER_URL;
@@ -1855,11 +1919,14 @@
     const ICONS = {
       play: `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`,
       pause: `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`,
-      volOn: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
-      volOff: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
-      cinema: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8H4Z"/><path d="m4 11-.88-2.87a2 2 0 0 1 1.33-2.5l11.48-3.5a2 2 0 0 1 2.5 1.32l.87 2.87L4 11.01Z"/></svg>`,
-      fsEnter: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`,
-      fsExit: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`
+      fsEnter: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`,
+      fsExit: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`,
+      chevRight: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+      msQual: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+      msAudio: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+      msSub: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 13h4m2 0h4M7 10h2m2 0h6"/></svg>`,
+      msSpeed: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>`,
+      msFit: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h10M7 15h10"/></svg>`
     };
 
     const LANG_MAP = {
@@ -1871,9 +1938,10 @@
       eng: "English", en: "English", english: "English"
     };
 
-    /* Strictly detect handheld phone browser ONLY — Android TV / Smart TV stay landscape */
+    const IS_NATIVE_TV = Boolean(window.YStreamNative);
+
     function isMobilePhoneBrowser() {
-      if (window.YStreamNative) return false;
+      if (IS_NATIVE_TV) return false;
       const ua = navigator.userAgent || "";
       if (/; wv\)|smart-?tv|googletv|android tv|appletv|hbbtv|netcast|viera|bravia|tizen|webos|roku|aft|mitv|mibox|shield|chromecast|crkey|oneplus tv|realme tv/i.test(ua)) {
         return false;
@@ -1893,6 +1961,10 @@
       return document.body.classList.contains("mobile-portrait");
     }
 
+    function clearBootClasses() {
+      document.documentElement.classList.remove("boot-ask", "boot-live", "boot-yplay");
+    }
+
     /* Persistent Individual Device ID & Hardware Model Detection */
     function readCookie(name) {
       const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
@@ -1908,7 +1980,7 @@
     function getPersistentDeviceId() {
       let did = "";
       try {
-        if (window.YStreamNative && typeof window.YStreamNative.getDeviceId === "function") {
+        if (IS_NATIVE_TV && typeof window.YStreamNative.getDeviceId === "function") {
           did = String(window.YStreamNative.getDeviceId() || "").trim();
         }
       } catch (_) {}
@@ -1924,7 +1996,7 @@
         did = readCookie("ystream_did");
       }
       if (!did || did.length < 8) {
-        const prefix = IS_MOBILE_CLIENT ? "mob_" : "web_";
+        const prefix = IS_MOBILE_CLIENT ? "mob_" : (IS_NATIVE_TV ? "tv_" : "web_");
         if (window.crypto && typeof crypto.randomUUID === "function") {
           did = prefix + crypto.randomUUID().replace(/-/g, "");
         } else {
@@ -1939,7 +2011,7 @@
 
     function getSyncDeviceModel() {
       try {
-        if (window.YStreamNative && typeof window.YStreamNative.getDeviceModel === "function") {
+        if (IS_NATIVE_TV && typeof window.YStreamNative.getDeviceModel === "function") {
           const m = String(window.YStreamNative.getDeviceModel() || "").trim();
           if (m) return m;
         }
@@ -1982,11 +2054,6 @@
 
     function syncDefaultModeUi() {
       const mode = getDefaultStartupMode();
-      const defLiveToggle = document.getElementById("defLiveToggle");
-      const defYPlayToggle = document.getElementById("defYPlayToggle");
-      if (defLiveToggle) defLiveToggle.setAttribute("aria-checked", mode === "live" ? "true" : "false");
-      if (defYPlayToggle) defYPlayToggle.setAttribute("aria-checked", mode === "yplay" ? "true" : "false");
-
       document.querySelectorAll(".def-opt").forEach((b) => {
         b.classList.toggle("active", String(b.dataset.def || "") === mode);
       });
@@ -2002,31 +2069,31 @@
       syncDefaultModeUi();
       if (showNotice) {
         const msg = clean === "live"
-          ? "Default startup: Live TV"
-          : (clean === "yplay" ? "Default startup: YPlay" : "Default cleared (Ask on open)");
+          ? "Startup default: Live TV"
+          : (clean === "yplay" ? "Startup default: YPlay" : "Startup default: Ask on open");
         showHudToast(msg, 1600);
       }
     }
 
-    function toggleDefaultMode(target) {
-      const cur = getDefaultStartupMode();
-      const next = cur === target ? "" : target;
-      setDefaultStartupMode(next, true);
-    }
-
     /* DOM References */
     const stage = document.getElementById("stage");
+    const videoClip = document.getElementById("videoClip");
     const video = document.getElementById("video");
     const idleStageMsg = document.getElementById("idleStageMsg");
     const idleStageTitle = document.getElementById("idleStageTitle");
     const idleStageSub = document.getElementById("idleStageSub");
+    const idleMenuBtn = document.getElementById("idleMenuBtn");
+    const bootSplashText = document.getElementById("bootSplashText");
     const launchScreen = document.getElementById("launchScreen");
     const launchLiveBtn = document.getElementById("launchLiveBtn");
     const launchYPlayBtn = document.getElementById("launchYPlayBtn");
-    const defLiveToggle = document.getElementById("defLiveToggle");
-    const defYPlayToggle = document.getElementById("defYPlayToggle");
     const launchLiveCount = document.getElementById("launchLiveCount");
     const launchYPlayCount = document.getElementById("launchYPlayCount");
+    const offlineScreen = document.getElementById("offlineScreen");
+    const offlineTitle = document.getElementById("offlineTitle");
+    const offlineDesc = document.getElementById("offlineDesc");
+    const offlineRetryBtn = document.getElementById("offlineRetryBtn");
+    const offlineWifiBtn = document.getElementById("offlineWifiBtn");
     const shutdownScreen = document.getElementById("shutdownScreen");
     const centerLoader = document.getElementById("centerLoader");
     const exitToast = document.getElementById("exitToast");
@@ -2037,13 +2104,18 @@
     const hudIngestBadge = document.getElementById("hudIngestBadge");
     const hudIngestText = document.getElementById("hudIngestText");
     const hudIngestPct = document.getElementById("hudIngestPct");
+    const mobSettingsBtn = document.getElementById("mobSettingsBtn");
+    const mobSheetBackdrop = document.getElementById("mobSheetBackdrop");
+    const mobSettingsSheet = document.getElementById("mobSettingsSheet");
+    const mobSheetBack = document.getElementById("mobSheetBack");
+    const mobSheetTitle = document.getElementById("mobSheetTitle");
+    const mobSheetBody = document.getElementById("mobSheetBody");
     const ptTitle = document.getElementById("ptTitle");
     const ptLivePill = document.getElementById("ptLivePill");
     const ptSub = document.getElementById("ptSub");
     const ptIngestPill = document.getElementById("ptIngestPill");
     const ptIngestSpin = document.getElementById("ptIngestSpin");
     const ptIngestTxt = document.getElementById("ptIngestTxt");
-    const ptAspectLbl = document.getElementById("ptAspectLbl");
     const subOverlay = document.getElementById("subOverlay");
     const subText = document.getElementById("subText");
     const seekLeftFlash = document.getElementById("seekLeftFlash");
@@ -2066,7 +2138,6 @@
     const scrubBubble = document.getElementById("scrubBubble");
     const curTxt = document.getElementById("curTxt");
     const durTxt = document.getElementById("durTxt");
-    const muteBtn = document.getElementById("muteBtn");
     const aspectBtn = document.getElementById("aspectBtn");
     const aspectLbl = document.getElementById("aspectLbl");
     const langWrap = document.getElementById("langWrap");
@@ -2097,169 +2168,57 @@
       hudToastTimer = setTimeout(() => hudToast.classList.remove("show"), durationMs);
     }
 
-    function showIdleStage(titleText = "Select a movie from YPlay", subText = "Choose an item from the list to begin playback") {
-      idleStageTitle.textContent = titleText;
-      idleStageSub.textContent = subText;
-      idleStageMsg.classList.add("show");
-      hideLoading();
+    /* Application State */
+    let hls = null;
+    let shakaPlayer = null;
+    let playSessionId = 0;
+    let launchOpen = false;
+    let offlineOpen = false;
+    let mobSheetOpen = false;
+    let mobSheetView = "root";
+    let allChannels = [];
+    let channelsSig = "";
+    let activeChannelNum = 0;
+    let activeChannelStreamSig = "";
+    let channelErrorReported = false;
+    let countdownTimer = null;
+    let channelWatchdogTimer = null;
+    let errorMode = "none";
+
+    let yplayItems = [];
+    let yplaySig = "";
+    let activeYPlayId = "";
+    let activeYPlayIdx = -1;
+    let populatedTracksSig = "";
+    const handledExpiredIds = new Set();
+    let drawerTab = "live";
+    let isLive = true;
+    let hudTimer = null;
+    let zapDebounceTimer = null;
+    let loadDebounce = null;
+    let unmuteTimer = null;
+    let wasPlayingBeforeDrawer = false;
+    let drawerOpen = false;
+    let isZapping = false;
+    let autoMutedForBoot = false;
+
+    /* System Shutdown / Resume State */
+    let isSystemStopped = false;
+    let shutdownSnapshot = null;
+    let eventSource = null;
+    let sseConnected = false;
+    let offlineBeaconSent = false;
+    let lastDirectTunnelOk = false;
+
+    /* Boot splash label immediately */
+    const initDefMode = getDefaultStartupMode();
+    if (bootSplashText) {
+      bootSplashText.textContent = initDefMode === "live"
+        ? "Opening Live TV..."
+        : (initDefMode === "yplay" ? "Opening YPlay..." : "Opening...");
     }
 
-    function hideIdleStage() {
-      idleStageMsg.classList.remove("show");
-    }
-
-    function syncPortraitMeta() {
-      if (isLive) {
-        const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
-        ptTitle.textContent = ch ? ch.name : "Live TV";
-        ptSub.textContent = ch ? `#${fmtChNum(ch.num)} • Live TV` : "Select a channel below";
-        ptLivePill.classList.toggle("hidden", !ch);
-        ptIngestPill.classList.add("hidden");
-      } else {
-        const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
-        const item = idx >= 0 ? yplayItems[idx] : null;
-        ptLivePill.classList.add("hidden");
-        if (item) {
-          const qStr = normalizeVodQualityLabel(item);
-          const gbStr = fmtGB(item.file_size);
-          const durStr = fmtDurShort(item.duration);
-          ptTitle.textContent = item.title;
-          ptSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${qStr} • ${gbStr}${durStr ? ` • ${durStr}` : ""}`;
-          const st = String(item.ingest_state || "").trim().toLowerCase();
-          const pct = Math.max(0, Math.min(100, Number(item.ingest_progress || 0)));
-          if (st === "storing") {
-            ptIngestPill.classList.remove("hidden");
-            ptIngestSpin.classList.remove("hidden");
-            ptIngestTxt.textContent = `Storing ${pct}%`;
-          } else if (st === "direct") {
-            ptIngestPill.classList.remove("hidden");
-            ptIngestSpin.classList.add("hidden");
-            ptIngestTxt.textContent = "Direct play";
-          } else {
-            ptIngestPill.classList.add("hidden");
-          }
-        } else {
-          ptTitle.textContent = "YPlay";
-          ptSub.textContent = yplayItems.length ? `${yplayItems.length} movies available` : "Queue empty";
-          ptIngestPill.classList.add("hidden");
-        }
-      }
-    }
-
-    /* Top-Right Circular Status Indicator (Storing XX% / Direct play) */
-    function updateIngestIndicator(item) {
-      if (isLive || !item) {
-        hudIngestBadge.classList.add("hidden");
-        hudIngestBadge.classList.remove("is-storing", "is-direct");
-        syncPortraitMeta();
-        return;
-      }
-      const st = String(item.ingest_state || "").trim().toLowerCase();
-      const pct = Math.max(0, Math.min(100, Number(item.ingest_progress || 0)));
-      if (st === "storing") {
-        hudIngestText.textContent = "Storing";
-        hudIngestPct.textContent = `${pct}%`;
-        hudIngestPct.classList.remove("hidden");
-        hudIngestBadge.classList.remove("hidden", "is-direct");
-        hudIngestBadge.classList.add("is-storing");
-      } else if (st === "direct") {
-        hudIngestText.textContent = "Direct play";
-        hudIngestPct.classList.add("hidden");
-        hudIngestBadge.classList.remove("hidden", "is-storing");
-        hudIngestBadge.classList.add("is-direct");
-      } else {
-        hudIngestBadge.classList.add("hidden");
-        hudIngestBadge.classList.remove("is-storing", "is-direct");
-      }
-      syncPortraitMeta();
-    }
-
-    /* =========================================================================
-       FLICKER-FREE MOBILE ORIENTATION SYNC (Portrait YouTube vs Landscape Full)
-    ========================================================================= */
-    let rotateTimer = null;
-    let lastPortraitState = null;
-
-    function syncOrientationLayout() {
-      if (!IS_MOBILE_CLIENT) {
-        document.body.classList.remove("mobile-portrait");
-        return;
-      }
-      const portraitNow = Boolean(
-        !document.fullscreenElement
-        && !document.webkitFullscreenElement
-        && (window.matchMedia("(orientation: portrait)").matches || window.innerHeight > window.innerWidth * 1.05)
-      );
-      if (portraitNow !== lastPortraitState) {
-        lastPortraitState = portraitNow;
-        document.body.classList.add("rotating");
-        clearTimeout(rotateTimer);
-
-        closeAllPops();
-        drawerOpen = false;
-        drawerBackdrop.classList.remove("open");
-        sideDrawer.classList.remove("open");
-        document.body.classList.toggle("mobile-portrait", portraitNow);
-
-        if (portraitNow) {
-          mobileLandscapeActive = false;
-          syncPortraitMeta();
-          selectDrawerTab(isLive ? "live" : "yplay", false);
-        } else if (!launchOpen && !isSystemStopped && !isLive && !activeYPlayId) {
-          openDrawer("yplay");
-        }
-
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            if (!isLive && !isScrubbing) {
-              renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
-            }
-          });
-        });
-
-        rotateTimer = setTimeout(() => {
-          document.body.classList.remove("rotating");
-        }, 260);
-      } else {
-        if (!isLive && !isScrubbing) {
-          requestAnimationFrame(() => renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration()));
-        }
-      }
-    }
-
-    window.addEventListener("orientationchange", syncOrientationLayout);
-    window.addEventListener("resize", syncOrientationLayout, { passive: true });
-
-    /* =========================================================================
-       VLC-STYLE SCREEN ASPECT RATIO CYCLE (Fit -> Stretch -> Fill -> Zoom)
-    ========================================================================= */
-    const ASPECT_MODES = [
-      { id: "fit", label: "Fit", desc: "Fit (Original)" },
-      { id: "stretch", label: "Stretch", desc: "Stretch (Full Screen)" },
-      { id: "fill", label: "Fill", desc: "Fill (Crop)" },
-      { id: "zoom", label: "Zoom", desc: "Zoom (125%)" }
-    ];
-    let aspectIdx = 0;
-
-    function applyAspectMode(idx, showBanner = true) {
-      aspectIdx = idx % ASPECT_MODES.length;
-      const mode = ASPECT_MODES[aspectIdx];
-      video.classList.remove("mode-fit", "mode-stretch", "mode-fill", "mode-zoom");
-      video.classList.add(`mode-${mode.id}`);
-      if (aspectLbl) aspectLbl.textContent = mode.label;
-      if (ptAspectLbl) ptAspectLbl.textContent = mode.label;
-      if (showBanner) {
-        showHudToast(`Screen: ${mode.desc}`, 1100);
-      }
-    }
-
-    function cycleAspectMode() {
-      applyAspectMode(aspectIdx + 1, true);
-      lastHudFocusEl = aspectBtn;
-      resetHudTimer(4200);
-    }
-
-    /* Mobile-Only Landscape Fullscreen Button */
+    /* Show Mobile Settings Gear & Fullscreen Button inside Player ONLY on phones */
     let mobFsBtn = null;
     let mobileLandscapeActive = false;
 
@@ -2321,6 +2280,7 @@
     }
 
     if (IS_MOBILE_CLIENT) {
+      if (mobSettingsBtn) mobSettingsBtn.classList.remove("hidden");
       mobFsBtn = document.createElement("button");
       mobFsBtn.id = "mobFsBtn";
       mobFsBtn.className = "ctrl-btn";
@@ -2340,43 +2300,424 @@
       });
     }
 
-    /* Application State */
-    let hls = null;
-    let shakaPlayer = null;
-    let playSessionId = 0;
-    let launchOpen = false;
-    let allChannels = [];
-    let channelsSig = "";
-    let activeChannelNum = 0;
-    let activeChannelStreamSig = "";
-    let channelErrorReported = false;
-    let countdownTimer = null;
-    let channelWatchdogTimer = null;
-    let errorMode = "none";
+    /* Native TV Wi-Fi button visibility */
+    if (IS_NATIVE_TV && offlineWifiBtn) {
+      offlineWifiBtn.classList.remove("hidden");
+    }
 
-    let yplayItems = [];
-    let yplaySig = "";
-    let activeYPlayId = "";
-    let activeYPlayIdx = -1;
-    let populatedTracksSig = "";
-    const handledExpiredIds = new Set();
-    let drawerTab = "live";
-    let isLive = true;
-    let hudTimer = null;
-    let zapDebounceTimer = null;
-    let loadDebounce = null;
-    let unmuteTimer = null;
-    let wasPlayingBeforeDrawer = false;
-    let drawerOpen = false;
-    let isZapping = false;
-    let userMuted = false;
-    let autoMutedForBoot = false;
+    function openWifiSettings() {
+      try {
+        if (IS_NATIVE_TV && typeof window.YStreamNative.openWifiSettings === "function") {
+          window.YStreamNative.openWifiSettings();
+          return;
+        }
+      } catch (_) {}
+      showHudToast("Open TV Settings → Network & Internet", 2200);
+    }
 
-    /* System Shutdown / Resume State */
-    let isSystemStopped = false;
-    let shutdownSnapshot = null;
-    let eventSource = null;
-    let offlineBeaconSent = false;
+    /* =========================================================================
+       YOUTUBE-STYLE NO INTERNET / NETWORK ERROR SCREEN
+    ========================================================================= */
+    function showOfflineScreen(title = "No internet connection", desc = "You're offline. Check your connection and try again.") {
+      if (isSystemStopped) return;
+      offlineOpen = true;
+      clearBootClasses();
+      hideLoading();
+      hideError();
+      closeMobSettings();
+      offlineTitle.textContent = title;
+      offlineDesc.textContent = desc;
+      offlineScreen.classList.add("show");
+      if (!IS_MOBILE_CLIENT) {
+        setTimeout(() => offlineRetryBtn.focus({ preventScroll: true }), 40);
+      }
+    }
+
+    function hideOfflineScreen() {
+      offlineOpen = false;
+      offlineScreen.classList.remove("show");
+    }
+
+    async function probeInternetReachable() {
+      if (!navigator.onLine) return false;
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 4000);
+        const res = await fetch(`${WORKER_URL}/health?t=${Date.now()}`, { cache: "no-store", signal: ctrl.signal });
+        clearTimeout(tid);
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (data && typeof data.tunnel_url === "string" && data.tunnel_url.startsWith("https://")) {
+          DIRECT_STREAM_URL = data.tunnel_url;
+          lastDirectTunnelOk = true;
+        }
+        if (data && typeof data.stopped === "boolean") {
+          await applySystemStopped(data.stopped);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function retryFromOffline() {
+      offlineRetryBtn.textContent = "Checking...";
+      const ok = await probeInternetReachable();
+      offlineRetryBtn.textContent = "Try Again";
+      if (!ok) {
+        offlineDesc.textContent = "Still unable to connect. Check your Wi-Fi or mobile data and try again.";
+        return;
+      }
+      hideOfflineScreen();
+      if (isSystemStopped) return;
+      sendDevicePing();
+      connectSystemEvents();
+      await Promise.allSettled([fetchChannels(false), fetchYPlay(false)]);
+
+      if (launchOpen) {
+        showLaunchScreen();
+        return;
+      }
+      if (!isLive && activeYPlayId) {
+        const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
+        if (idx >= 0) loadYPlay(idx, true, maxConfirmedPos || null);
+        else enterModeFromLaunch("yplay");
+      } else if (!isLive && !activeYPlayId) {
+        enterModeFromLaunch("yplay");
+      } else {
+        const online = getOnlineChannels();
+        const target = online.find((c) => Number(c.num) === Number(activeChannelNum)) || online[0];
+        if (target) playChannel(target, true, true);
+        else enterModeFromLaunch("live");
+      }
+    }
+
+    window.addEventListener("offline", () => {
+      showOfflineScreen();
+    });
+
+    window.addEventListener("online", () => {
+      if (offlineOpen) retryFromOffline();
+    });
+
+    /* =========================================================================
+       TRUE EDGE-TOUCHING VIDEO FIT (No awkward gaps on any channel resolution)
+    ========================================================================= */
+    const ASPECT_MODES = [
+      { id: "fit", label: "Fit", desc: "Fit (Edge-to-Edge)" },
+      { id: "stretch", label: "Stretch", desc: "Stretch (Full Screen)" },
+      { id: "fill", label: "Fill", desc: "Fill (Crop)" },
+      { id: "zoom", label: "Zoom", desc: "Zoom (125%)" }
+    ];
+    let aspectIdx = 0;
+
+    function fitVideoFrameToStage() {
+      const mode = ASPECT_MODES[aspectIdx]?.id || "fit";
+      if (mode !== "fit") {
+        video.style.width = "";
+        video.style.height = "";
+        return;
+      }
+      const cw = videoClip.clientWidth || stage.clientWidth;
+      const ch = videoClip.clientHeight || stage.clientHeight;
+      const vw = video.videoWidth || 0;
+      const vh = video.videoHeight || 0;
+      if (!cw || !ch || !vw || !vh) {
+        video.style.width = "100%";
+        video.style.height = "100%";
+        return;
+      }
+      const stageRatio = cw / ch;
+      const vidRatio = vw / vh;
+      if (vidRatio > stageRatio) {
+        /* Video is wider: touch Left & Right edges 100% flush */
+        video.style.width = `${cw}px`;
+        video.style.height = `${Math.round(cw / vidRatio)}px`;
+      } else {
+        /* Video is taller or equal: touch Top & Bottom edges 100% flush */
+        video.style.height = `${ch}px`;
+        video.style.width = `${Math.round(ch * vidRatio)}px`;
+      }
+    }
+
+    function applyAspectMode(idx, showBanner = true) {
+      aspectIdx = ((idx % ASPECT_MODES.length) + ASPECT_MODES.length) % ASPECT_MODES.length;
+      const mode = ASPECT_MODES[aspectIdx];
+      video.classList.remove("mode-fit", "mode-stretch", "mode-fill", "mode-zoom");
+      video.classList.add(`mode-${mode.id}`);
+      if (aspectLbl) aspectLbl.textContent = mode.label;
+      fitVideoFrameToStage();
+      if (showBanner) {
+        showHudToast(`Screen: ${mode.desc}`, 1100);
+      }
+    }
+
+    function cycleAspectMode() {
+      applyAspectMode(aspectIdx + 1, true);
+      lastHudFocusEl = aspectBtn;
+      resetHudTimer(4200);
+    }
+
+    video.addEventListener("resize", fitVideoFrameToStage);
+
+    /* =========================================================================
+       FLICKER-FREE MOBILE ORIENTATION SYNC
+    ========================================================================= */
+    let rotateTimer = null;
+    let lastPortraitState = null;
+
+    function syncOrientationLayout() {
+      if (!IS_MOBILE_CLIENT) {
+        document.body.classList.remove("mobile-portrait");
+        fitVideoFrameToStage();
+        return;
+      }
+      const portraitNow = Boolean(
+        !document.fullscreenElement
+        && !document.webkitFullscreenElement
+        && (window.matchMedia("(orientation: portrait)").matches || window.innerHeight > window.innerWidth * 1.05)
+      );
+      if (portraitNow !== lastPortraitState) {
+        lastPortraitState = portraitNow;
+        document.body.classList.add("rotating");
+        clearTimeout(rotateTimer);
+
+        closeAllPops();
+        closeMobSettings();
+        drawerOpen = false;
+        drawerBackdrop.classList.remove("open");
+        sideDrawer.classList.remove("open");
+        document.body.classList.toggle("mobile-portrait", portraitNow);
+
+        if (portraitNow) {
+          mobileLandscapeActive = false;
+          syncPortraitMeta();
+          selectDrawerTab(isLive ? "live" : "yplay", false);
+        } else if (!launchOpen && !isSystemStopped && !offlineOpen && !isLive && !activeYPlayId) {
+          openDrawer("yplay");
+        }
+
+        requestAnimationFrame(() => {
+          fitVideoFrameToStage();
+          if (!isLive && !isScrubbing) {
+            renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
+          }
+          requestAnimationFrame(fitVideoFrameToStage);
+        });
+
+        rotateTimer = setTimeout(() => {
+          document.body.classList.remove("rotating");
+        }, 260);
+      } else {
+        requestAnimationFrame(() => {
+          fitVideoFrameToStage();
+          if (!isLive && !isScrubbing) {
+            renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
+          }
+        });
+      }
+    }
+
+    window.addEventListener("orientationchange", syncOrientationLayout);
+    window.addEventListener("resize", syncOrientationLayout, { passive: true });
+
+    /* =========================================================================
+       YOUTUBE-STYLE MOBILE PLAYER SETTINGS BOTTOM SHEET
+    ========================================================================= */
+    function openMobSettings() {
+      if (!IS_MOBILE_CLIENT) return;
+      mobSheetOpen = true;
+      mobSheetView = "root";
+      clearTimeout(hudTimer);
+      renderMobSettingsSheet();
+      mobSheetBackdrop.classList.add("open");
+      mobSettingsSheet.classList.add("open");
+    }
+
+    function closeMobSettings() {
+      if (!mobSheetOpen) return;
+      mobSheetOpen = false;
+      mobSheetView = "root";
+      mobSheetBackdrop.classList.remove("open");
+      mobSettingsSheet.classList.remove("open");
+      if (isHudVisible() && !isScrubbing) resetHudTimer(3800);
+    }
+
+    function mobSettingsBack() {
+      mobSheetView = "root";
+      renderMobSettingsSheet();
+    }
+
+    function getCurrentQualLabel() {
+      if (isLive) {
+        return selectedLiveQuality === "auto" ? "Auto" : (selectedLiveQuality >= 2160 ? "4K" : (selectedLiveQuality >= 1440 ? "2K" : `${selectedLiveQuality}p`));
+      }
+      const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      if (!item) return "Auto";
+      const nativeLabel = normalizeVodQualityLabel(item);
+      if (vodQuality === "orig") return nativeLabel;
+      return `${vodQuality}p`;
+    }
+
+    function getAvailableVodQualityOptions(item) {
+      if (!item || String(item.ingest_state || "").toLowerCase() === "storing") return [];
+      const nativeLabel = normalizeVodQualityLabel(item);
+      const nativeRank = qualityRank(nativeLabel);
+      const list = [{ q: "orig", label: nativeLabel }];
+      for (const opt of [
+        { q: "720", label: "720p", rank: 720 },
+        { q: "480", label: "480p", rank: 480 },
+        { q: "360", label: "360p", rank: 360 }
+      ]) {
+        if (opt.rank < nativeRank) list.push({ q: opt.q, label: opt.label });
+      }
+      return list.length >= 2 ? list : [];
+    }
+
+    function getCurrentAudioLabel() {
+      if (isLive) {
+        const obj = liveAudioOptions.find((x) => String(x.id) === String(selectedLiveAudio)) || liveAudioOptions[0];
+        return obj ? obj.label : "";
+      }
+      const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      const tracks = item ? getCleanVodAudioTracks(item) : [];
+      const tr = tracks.find((t) => t.index === vodAudioIdx) || tracks[0];
+      return tr ? tr.cleanLabel : "";
+    }
+
+    function getCurrentSubLabel() {
+      if (vodSubIdx < 0) return "Off";
+      const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      const subs = item ? getCleanVodSubtitles(item) : [];
+      const s = subs.find((x) => x.index === vodSubIdx);
+      return s ? s.label : "On";
+    }
+
+    function renderMobSettingsSheet() {
+      const isRoot = mobSheetView === "root";
+      mobSheetBack.classList.toggle("hidden", isRoot);
+
+      if (isRoot) {
+        mobSheetTitle.textContent = "Player settings";
+        const rows = [];
+
+        const item = !isLive ? yplayItems.find((x) => String(x.id) === String(activeYPlayId)) : null;
+        const qualOpts = isLive ? (liveAvailableHeights.length >= 2 ? liveAvailableHeights : []) : getAvailableVodQualityOptions(item);
+        if (qualOpts.length > 0) {
+          rows.push(`
+            <button class="ms-row" onclick="mobSheetView='qual'; renderMobSettingsSheet();">
+              <span class="ms-row-left">${ICONS.msQual}<span>Quality</span></span>
+              <span class="ms-row-val">${esc(getCurrentQualLabel())}${ICONS.chevRight}</span>
+            </button>
+          `);
+        }
+
+        const audioCount = isLive ? liveAudioOptions.length : (item ? getCleanVodAudioTracks(item).length : 0);
+        if (audioCount >= 2) {
+          rows.push(`
+            <button class="ms-row" onclick="mobSheetView='audio'; renderMobSettingsSheet();">
+              <span class="ms-row-left">${ICONS.msAudio}<span>Audio language</span></span>
+              <span class="ms-row-val">${esc(getCurrentAudioLabel())}${ICONS.chevRight}</span>
+            </button>
+          `);
+        }
+
+        if (!isLive && item) {
+          const subs = getCleanVodSubtitles(item);
+          if (subs.length > 0) {
+            rows.push(`
+              <button class="ms-row" onclick="mobSheetView='sub'; renderMobSettingsSheet();">
+                <span class="ms-row-left">${ICONS.msSub}<span>Captions</span></span>
+                <span class="ms-row-val">${esc(getCurrentSubLabel())}${ICONS.chevRight}</span>
+              </button>
+            `);
+          }
+          rows.push(`
+            <button class="ms-row" onclick="mobSheetView='speed'; renderMobSettingsSheet();">
+              <span class="ms-row-left">${ICONS.msSpeed}<span>Playback speed</span></span>
+              <span class="ms-row-val">${currentSpeed}x${ICONS.chevRight}</span>
+            </button>
+          `);
+        }
+
+        rows.push(`
+          <button class="ms-row" onclick="mobSheetView='fit'; renderMobSettingsSheet();">
+            <span class="ms-row-left">${ICONS.msFit}<span>Screen fit</span></span>
+            <span class="ms-row-val">${esc(ASPECT_MODES[aspectIdx].label)}${ICONS.chevRight}</span>
+          </button>
+        `);
+
+        mobSheetBody.innerHTML = rows.join("");
+        return;
+      }
+
+      if (mobSheetView === "qual") {
+        mobSheetTitle.textContent = "Quality";
+        if (isLive) {
+          const items = [`<button class="ms-row ${selectedLiveQuality === "auto" ? "active" : ""}" onclick="setLiveQuality('auto'); closeMobSettings();"><span>Auto</span>${selectedLiveQuality === "auto" ? '<span class="ms-check">✓</span>' : ""}</button>`];
+          for (const h of liveAvailableHeights) {
+            const lbl = h >= 2160 ? "4K" : (h >= 1440 ? "2K" : `${h}p`);
+            items.push(`<button class="ms-row ${selectedLiveQuality === h ? "active" : ""}" onclick="setLiveQuality(${h}); closeMobSettings();"><span>${lbl}</span>${selectedLiveQuality === h ? '<span class="ms-check">✓</span>' : ""}</button>`);
+          }
+          mobSheetBody.innerHTML = items.join("");
+        } else {
+          const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+          const list = getAvailableVodQualityOptions(item);
+          mobSheetBody.innerHTML = list.map((x) =>
+            `<button class="ms-row ${vodQuality === x.q ? "active" : ""}" onclick="setVodQuality('${x.q}'); closeMobSettings();"><span>${esc(x.label)}</span>${vodQuality === x.q ? '<span class="ms-check">✓</span>' : ""}</button>`
+          ).join("");
+        }
+        return;
+      }
+
+      if (mobSheetView === "audio") {
+        mobSheetTitle.textContent = "Audio language";
+        if (isLive) {
+          mobSheetBody.innerHTML = liveAudioOptions.map((x) => {
+            const active = String(x.id) === String(selectedLiveAudio);
+            return `<button class="ms-row ${active ? "active" : ""}" onclick="setLiveAudio('${esc(x.id)}'); closeMobSettings();"><span>${esc(x.label)}</span>${active ? '<span class="ms-check">✓</span>' : ""}</button>`;
+          }).join("");
+        } else {
+          const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+          const tracks = item ? getCleanVodAudioTracks(item) : [];
+          mobSheetBody.innerHTML = tracks.map((t) => {
+            const active = t.index === vodAudioIdx;
+            return `<button class="ms-row ${active ? "active" : ""}" onclick="setVodAudio(${t.index}); closeMobSettings();"><span>${esc(t.cleanLabel)}</span>${active ? '<span class="ms-check">✓</span>' : ""}</button>`;
+          }).join("");
+        }
+        return;
+      }
+
+      if (mobSheetView === "sub") {
+        mobSheetTitle.textContent = "Captions";
+        const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+        const subs = item ? getCleanVodSubtitles(item) : [];
+        mobSheetBody.innerHTML =
+          `<button class="ms-row ${vodSubIdx < 0 ? "active" : ""}" onclick="setVodSub(-1); closeMobSettings();"><span>Off</span>${vodSubIdx < 0 ? '<span class="ms-check">✓</span>' : ""}</button>` +
+          subs.map((s) => {
+            const active = s.index === vodSubIdx;
+            return `<button class="ms-row ${active ? "active" : ""}" onclick="setVodSub(${s.index}); closeMobSettings();"><span>${esc(s.label)}</span>${active ? '<span class="ms-check">✓</span>' : ""}</button>`;
+          }).join("");
+        return;
+      }
+
+      if (mobSheetView === "speed") {
+        mobSheetTitle.textContent = "Playback speed";
+        mobSheetBody.innerHTML = [1, 1.15, 1.25, 1.5].map((r) => {
+          const active = Number(currentSpeed) === r;
+          return `<button class="ms-row ${active ? "active" : ""}" onclick="setSpeed(${r}); closeMobSettings();"><span>${r === 1 ? "Normal (1x)" : `${r}x`}</span>${active ? '<span class="ms-check">✓</span>' : ""}</button>`;
+        }).join("");
+        return;
+      }
+
+      if (mobSheetView === "fit") {
+        mobSheetTitle.textContent = "Screen fit";
+        mobSheetBody.innerHTML = ASPECT_MODES.map((m, i) => {
+          const active = aspectIdx === i;
+          return `<button class="ms-row ${active ? "active" : ""}" onclick="applyAspectMode(${i}, true); closeMobSettings();"><span>${esc(m.desc)}</span>${active ? '<span class="ms-check">✓</span>' : ""}</button>`;
+        }).join("");
+      }
+    }
 
     function getOnlineChannels() {
       return allChannels.filter((c) => c.status === "online");
@@ -2393,8 +2734,87 @@
       return `assets/${s}`;
     }
 
+    function showIdleStage(titleText = "Select a movie from YPlay", subText = "Choose a movie from the list to play") {
+      idleStageTitle.textContent = titleText;
+      idleStageSub.textContent = subText;
+      idleStageMsg.classList.add("show");
+      hideLoading();
+      if (!IS_MOBILE_CLIENT && !drawerOpen && !launchOpen && !offlineOpen && !isSystemStopped) {
+        setTimeout(() => idleMenuBtn.focus({ preventScroll: true }), 40);
+      }
+    }
+
+    function hideIdleStage() {
+      idleStageMsg.classList.remove("show");
+    }
+
+    function syncPortraitMeta() {
+      if (isLive) {
+        const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
+        ptTitle.textContent = ch ? ch.name : "Live TV";
+        ptSub.textContent = ch ? `#${fmtChNum(ch.num)} • Live TV` : "Select a channel below";
+        ptLivePill.classList.toggle("hidden", !ch);
+        ptIngestPill.classList.add("hidden");
+      } else {
+        const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
+        const item = idx >= 0 ? yplayItems[idx] : null;
+        ptLivePill.classList.add("hidden");
+        if (item) {
+          const qStr = normalizeVodQualityLabel(item);
+          const gbStr = fmtGB(item.file_size);
+          const durStr = fmtDurShort(item.duration);
+          ptTitle.textContent = item.title;
+          ptSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${qStr} • ${gbStr}${durStr ? ` • ${durStr}` : ""}`;
+          const st = String(item.ingest_state || "").trim().toLowerCase();
+          const pct = Math.max(0, Math.min(100, Number(item.ingest_progress || 0)));
+          if (st === "storing") {
+            ptIngestPill.classList.remove("hidden");
+            ptIngestSpin.classList.remove("hidden");
+            ptIngestTxt.textContent = `Storing ${pct}%`;
+          } else if (st === "direct") {
+            ptIngestPill.classList.remove("hidden");
+            ptIngestSpin.classList.add("hidden");
+            ptIngestTxt.textContent = "Direct play";
+          } else {
+            ptIngestPill.classList.add("hidden");
+          }
+        } else {
+          ptTitle.textContent = "YPlay";
+          ptSub.textContent = yplayItems.length ? `${yplayItems.length} movies available` : "Queue empty";
+          ptIngestPill.classList.add("hidden");
+        }
+      }
+    }
+
+    function updateIngestIndicator(item) {
+      if (isLive || !item) {
+        hudIngestBadge.classList.add("hidden");
+        hudIngestBadge.classList.remove("is-storing", "is-direct");
+        syncPortraitMeta();
+        return;
+      }
+      const st = String(item.ingest_state || "").trim().toLowerCase();
+      const pct = Math.max(0, Math.min(100, Number(item.ingest_progress || 0)));
+      if (st === "storing") {
+        hudIngestText.textContent = "Storing";
+        hudIngestPct.textContent = `${pct}%`;
+        hudIngestPct.classList.remove("hidden");
+        hudIngestBadge.classList.remove("hidden", "is-direct");
+        hudIngestBadge.classList.add("is-storing");
+      } else if (st === "direct") {
+        hudIngestText.textContent = "Direct play";
+        hudIngestPct.classList.add("hidden");
+        hudIngestBadge.classList.remove("hidden", "is-storing");
+        hudIngestBadge.classList.add("is-direct");
+      } else {
+        hudIngestBadge.classList.add("hidden");
+        hudIngestBadge.classList.remove("is-storing", "is-direct");
+      }
+      syncPortraitMeta();
+    }
+
     /* =========================================================================
-       2-BOX STARTUP LAUNCH PICKER CONTROLS
+       2-BOX STARTUP PICKER (Instant Frame-0 Display, Zero Toggles)
     ========================================================================= */
     function updateLaunchCounts() {
       const onlineCnt = getOnlineChannels().length;
@@ -2408,16 +2828,17 @@
       hideLoading();
       hideError();
       hideHud();
+      closeMobSettings();
       closeDrawer(false);
       syncDefaultModeUi();
       updateLaunchCounts();
       launchScreen.classList.add("show");
+      clearBootClasses();
       if (!IS_MOBILE_CLIENT) {
         setTimeout(() => {
-          const def = getDefaultStartupMode();
-          const target = preferredFocus || (def === "yplay" ? launchYPlayBtn : launchLiveBtn);
+          const target = preferredFocus || launchLiveBtn;
           if (target) target.focus({ preventScroll: true });
-        }, 40);
+        }, 30);
       }
       sendDevicePing();
     }
@@ -2425,10 +2846,11 @@
     function hideLaunchScreen() {
       launchOpen = false;
       launchScreen.classList.remove("show");
+      clearBootClasses();
     }
 
     async function enterModeFromLaunch(mode) {
-      if (isSystemStopped) return;
+      if (isSystemStopped || offlineOpen) return;
       hideLaunchScreen();
 
       if (mode === "yplay") {
@@ -2442,11 +2864,10 @@
         updateIngestIndicator(null);
         renderYPlayListPane();
         syncPortraitMeta();
-        if (yplayItems.length === 0) {
-          showIdleStage("No movies in YPlay yet", "Use /YPlay → Add in Telegram bot");
-        } else {
-          showIdleStage("Select a movie from YPlay", "Choose a movie from the list to play");
-        }
+        showIdleStage(
+          yplayItems.length ? "Select a movie from YPlay" : "No movies in YPlay yet",
+          yplayItems.length ? "Choose a movie from the list to play" : "Use /YPlay → Add in Telegram bot"
+        );
         sendDevicePing();
         if (isPortraitDocked()) {
           selectDrawerTab("yplay", true);
@@ -2454,8 +2875,11 @@
           openDrawer("yplay");
         }
         await fetchYPlay(true);
-        if (!activeYPlayId && yplayItems.length > 0 && !launchOpen) {
-          showIdleStage("Select a movie from YPlay", "Choose a movie from the list to play");
+        if (!activeYPlayId && !launchOpen && !offlineOpen) {
+          showIdleStage(
+            yplayItems.length ? "Select a movie from YPlay" : "No movies in YPlay yet",
+            yplayItems.length ? "Choose a movie from the list to play" : "Use /YPlay → Add in Telegram bot"
+          );
         }
         return;
       }
@@ -2475,7 +2899,7 @@
         await fetchChannels(false);
         online = getOnlineChannels();
       }
-      if (launchOpen || isSystemStopped || !isLive) return;
+      if (launchOpen || isSystemStopped || offlineOpen || !isLive) return;
       if (online.length > 0) {
         playChannel(online[0], true, true);
       } else {
@@ -2489,7 +2913,6 @@
       }
     }
 
-    /* Normalize YPlay quality label cleanly (4K / 2K / 1080p / 720p / 480p / 360p) */
     function normalizeVodQualityLabel(item) {
       if (!item) return "720p";
       const q = String(item.quality || "").trim();
@@ -2520,9 +2943,7 @@
       return map[label] || 720;
     }
 
-    /* =========================================================================
-       EXPIRED DIRECT LINK POPUP ALERT & CLEAN AUTO-SWITCH TO NEXT FILE
-    ========================================================================= */
+    /* Expired Direct Link Auto-Switch */
     async function handleExpiredDirectLink(itemId, customTitle = "") {
       const cleanId = String(itemId || "");
       if (!cleanId || handledExpiredIds.has(cleanId)) return;
@@ -2565,14 +2986,12 @@
       }
     }
 
-    /* =========================================================================
-       LIGHTWEIGHT DEVICE TELEMETRY & INSTANT TAB-CLOSE OFFLINE BEACON
-    ========================================================================= */
+    /* Lightweight Device Telemetry */
     function getCurrentDeviceTelemetry() {
       let activity = "idle";
       let playing = "";
       let num = 0;
-      if (!isSystemStopped && !launchOpen) {
+      if (!isSystemStopped && !launchOpen && !offlineOpen) {
         if (isLive) {
           const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
           if (ch && ch.status === "online") {
@@ -2594,6 +3013,7 @@
     }
 
     async function sendDevicePing() {
+      if (!navigator.onLine) return;
       try {
         offlineBeaconSent = false;
         const { activity, playing, num } = getCurrentDeviceTelemetry();
@@ -2635,7 +3055,7 @@
     }
 
     /* =========================================================================
-       INSTANT SYSTEM SHUTDOWN / RESUME HANDLER
+       INSTANT SYSTEM SHUTDOWN / RESUME HANDLER (Zero-Delay Visual Blackout)
     ========================================================================= */
     async function applySystemStopped(stopped) {
       const next = Boolean(stopped);
@@ -2643,6 +3063,17 @@
       isSystemStopped = next;
 
       if (isSystemStopped) {
+        /* 1. Immediately black out screen BEFORE async cleanup so /shutdown feels instant */
+        clearBootClasses();
+        shutdownScreen.classList.add("show");
+        hideOfflineScreen();
+        closeMobSettings();
+        closeDrawer(false);
+        hideHud();
+        hideError();
+        hideLoading();
+        clearCountdown();
+
         if (launchOpen) {
           shutdownSnapshot = { mode: "launch" };
         } else if (isLive) {
@@ -2658,17 +3089,10 @@
 
         playSessionId++;
         isZapping = false;
-        clearCountdown();
-        closeDrawer(false);
-        hideHud();
-        hideError();
-        hideLoading();
-        await cleanupPlayers();
-
         if (document.activeElement && document.activeElement !== document.body) {
           document.activeElement.blur();
         }
-        shutdownScreen.classList.add("show");
+        cleanupPlayers();
       } else {
         shutdownScreen.classList.remove("show");
         const snap = shutdownSnapshot;
@@ -2700,15 +3124,36 @@
       }
     }
 
+    async function checkSystemStateFast() {
+      if (!navigator.onLine) return;
+      const base = lastDirectTunnelOk && DIRECT_STREAM_URL !== WORKER_URL ? DIRECT_STREAM_URL : WORKER_URL;
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 3000);
+        const res = await fetch(`${base}/api/state?t=${Date.now()}`, { cache: "no-store", signal: ctrl.signal });
+        clearTimeout(tid);
+        if (!res.ok) throw new Error("bad status");
+        const data = await res.json();
+        if (data && typeof data.stopped === "boolean") {
+          await applySystemStopped(data.stopped);
+        }
+      } catch (_) {
+        if (base !== WORKER_URL) lastDirectTunnelOk = false;
+      }
+    }
+
     function connectSystemEvents() {
       if (eventSource) {
         try { eventSource.close(); } catch (_) {}
         eventSource = null;
       }
-      if (!window.EventSource) return;
+      sseConnected = false;
+      if (!window.EventSource || !navigator.onLine) return;
       try {
         eventSource = new EventSource(`${DIRECT_STREAM_URL}/api/events`);
+        eventSource.onopen = () => { sseConnected = true; };
         eventSource.onmessage = async (ev) => {
+          sseConnected = true;
           try {
             const msg = JSON.parse(ev.data);
             if (!msg) return;
@@ -2727,13 +3172,14 @@
           } catch (_) {}
         };
         eventSource.onerror = () => {
+          sseConnected = false;
           try { eventSource.close(); } catch (_) {}
           eventSource = null;
           setTimeout(() => {
-            if (document.visibilityState === "visible") {
+            if (document.visibilityState === "visible" && navigator.onLine) {
               resolveDirectTunnel().then(connectSystemEvents);
             }
-          }, 3000);
+          }, 2500);
         };
       } catch (_) {}
     }
@@ -2778,14 +3224,12 @@
       return fallback;
     }
 
-    /* TV Center-Locked List Scroll */
+    /* Fast TV Center-Locked List Scroll */
     let lastDrawerNavAt = 0;
 
     function centerDrawerItem(el) {
       if (!el || !drawerScroll) return;
-      const itemCenter = el.offsetTop + (el.offsetHeight / 2);
-      const targetTop = Math.max(0, itemCenter - (drawerScroll.clientHeight / 2));
-      drawerScroll.scrollTop = targetTop;
+      drawerScroll.scrollTop = Math.max(0, el.offsetTop + (el.offsetHeight >> 1) - (drawerScroll.clientHeight >> 1));
     }
 
     /* Double-Back Exit Guard */
@@ -2804,10 +3248,9 @@
 
     function ensureHistoryOnGesture() {
       if (!historyArmed) armHistoryAnchor();
-      if (autoMutedForBoot && !userMuted && video.muted) {
+      if (autoMutedForBoot && video.muted) {
         autoMutedForBoot = false;
         video.muted = false;
-        syncIcons();
       }
     }
 
@@ -2827,10 +3270,16 @@
 
     function processBackAction() {
       const now = Date.now();
-      if (now - lastBackTime < 160) return true;
+      if (now - lastBackTime < 150) return true;
       lastBackTime = now;
 
-      if (isSystemStopped || launchOpen) {
+      if (mobSheetOpen) {
+        if (mobSheetView !== "root") mobSettingsBack();
+        else closeMobSettings();
+        return true;
+      }
+
+      if (isSystemStopped || launchOpen || offlineOpen) {
         if (!exitConfirmReady) {
           showExitToast();
           return true;
@@ -2852,20 +3301,19 @@
         return true;
       }
       if (drawerOpen && !isPortraitDocked()) {
-        // If user opened YPlay without playing any movie yet, back goes to picker (if Ask) or double-back exit
-        if (!isLive && !activeYPlayId) {
-          if (getDefaultStartupMode() === "") {
-            showLaunchScreen(launchYPlayBtn);
-            return true;
-          }
-          if (!exitConfirmReady) {
-            showExitToast();
-            return true;
-          }
-          return false;
-        }
         closeDrawer(true);
         return true;
+      }
+      if (!isLive && !activeYPlayId && !isPortraitDocked()) {
+        if (getDefaultStartupMode() === "") {
+          showLaunchScreen(launchYPlayBtn);
+          return true;
+        }
+        if (!exitConfirmReady) {
+          showExitToast();
+          return true;
+        }
+        return false;
       }
       if (isHudVisible()) {
         hideHud();
@@ -2887,14 +3335,14 @@
       }
     });
 
-    /* Temporary Seek Preview Scrub State (Commits ONLY on OK/Confirm) */
+    /* Temporary Seek Preview Scrub State */
     let isScrubbing = false;
     let scrubPreviewSec = 0;
     let scrubStepCount = 0;
     let scrubLastDir = "";
     let scrubLastAt = 0;
 
-    /* Strict Double-Tap / Double-Press Seek State */
+    /* Double-Tap / Double-Press Seek State */
     let lastTouchTap = 0;
     let touchSingleTimer = null;
     let lastRemoteDir = "";
@@ -2929,16 +3377,15 @@
     let subFetchStart = -1;
     let subLoading = false;
 
-    /* Clean Buffering State: Hides Play/Pause button & spins crisp white ring */
     function showLoading(immediate = false) {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       clearTimeout(loadDebounce);
       if (immediate) {
         centerLoader.classList.add("show");
         centerPlayBtn.classList.add("loading-hide");
       } else {
         loadDebounce = setTimeout(() => {
-          if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen) {
+          if (!video.paused && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen && !offlineOpen) {
             centerLoader.classList.add("show");
             centerPlayBtn.classList.add("loading-hide");
           }
@@ -2950,7 +3397,7 @@
       clearTimeout(loadDebounce);
       centerLoader.classList.remove("show");
       centerPlayBtn.classList.remove("loading-hide");
-      if (!IS_MOBILE_CLIENT && !isLive && isHudVisible() && !hasOpenPop() && !isScrubbing && !drawerOpen && !launchOpen) {
+      if (!IS_MOBILE_CLIENT && !isLive && isHudVisible() && !hasOpenPop() && !isScrubbing && !drawerOpen && !launchOpen && !offlineOpen) {
         if (!document.activeElement || document.activeElement === document.body || document.activeElement === stage) {
           centerPlayBtn.focus({ preventScroll: true });
         }
@@ -2959,11 +3406,10 @@
 
     function syncIcons() {
       centerPlayBtn.innerHTML = video.paused ? ICONS.play : ICONS.pause;
-      muteBtn.innerHTML = userMuted ? ICONS.volOff : ICONS.volOn;
     }
 
     async function safePlayVideo() {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       try {
         await video.play();
       } catch (err) {
@@ -2976,9 +3422,7 @@
       }
     }
 
-    /* =========================================================================
-       STREAM ERROR & 5-SECOND COUNTDOWN OVERLAY
-    ========================================================================= */
+    /* Stream Error & 5-Second Auto-Switch Overlay */
     function clearCountdown() {
       clearInterval(countdownTimer);
       countdownTimer = null;
@@ -2986,7 +3430,7 @@
     }
 
     function showLiveCountdownError(ch) {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       hideLoading();
       clearCountdown();
       errorMode = "live_switch";
@@ -3014,7 +3458,7 @@
     }
 
     function showSimpleError(title, msg, primaryLabel = "Retry", mode = "vod_retry") {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       hideLoading();
       clearCountdown();
       errorMode = mode;
@@ -3031,15 +3475,23 @@
       playerError.classList.remove("show");
     }
 
-    function handleErrorPrimaryBtn() {
+    async function handleErrorPrimaryBtn() {
       const mode = errorMode;
       hideError();
+      if (!navigator.onLine) {
+        showOfflineScreen();
+        return;
+      }
       if (mode === "live_switch") {
         switchToNextWorkingChannel(activeChannelNum);
       } else if (isLive) {
         const online = getOnlineChannels();
         if (online.length) playChannel(online[0], true, true);
-        else fetchChannels(true);
+        else {
+          const ok = await probeInternetReachable();
+          if (!ok) showOfflineScreen();
+          else fetchChannels(true);
+        }
       } else if (activeYPlayIdx >= 0) {
         errorRetries = 0;
         loadYPlay(activeYPlayIdx, true, maxConfirmedPos > 5 ? maxConfirmedPos : null);
@@ -3049,7 +3501,11 @@
     }
 
     async function reportAndHandleChannelFailure(ch) {
-      if (!ch || channelErrorReported || isZapping || isSystemStopped || launchOpen) return;
+      if (!ch || channelErrorReported || isZapping || isSystemStopped || launchOpen || offlineOpen) return;
+      if (!navigator.onLine) {
+        showOfflineScreen();
+        return;
+      }
       channelErrorReported = true;
 
       ch.status = "offline";
@@ -3072,7 +3528,6 @@
         );
         return;
       }
-
       showLiveCountdownError(ch);
     }
 
@@ -3095,7 +3550,7 @@
     function isHudVisible() { return hud.classList.contains("visible"); }
 
     function showHud(preferredFocus = null, autoHideMs = 4200) {
-      if ((drawerOpen && !isPortraitDocked()) || isSystemStopped || launchOpen) return;
+      if ((drawerOpen && !isPortraitDocked()) || isSystemStopped || launchOpen || offlineOpen) return;
       if (!isLive && !activeYPlayId) return;
       hud.classList.add("visible");
       if (!isLive && !isScrubbing) {
@@ -3114,6 +3569,7 @@
     function hideHud() {
       exitScrubMode(false);
       closeAllPops();
+      closeMobSettings();
       hud.classList.remove("visible");
       if (document.activeElement && hud.contains(document.activeElement)) {
         document.activeElement.blur();
@@ -3123,13 +3579,13 @@
     function resetHudTimer(ms = 4200) {
       clearTimeout(hudTimer);
       hudTimer = setTimeout(() => {
-        if ((!drawerOpen || isPortraitDocked()) && !hasOpenPop() && !isScrubbing && (isLive || !video.paused)) {
+        if ((!drawerOpen || isPortraitDocked()) && !hasOpenPop() && !mobSheetOpen && !isScrubbing && (isLive || !video.paused)) {
           hideHud();
         }
       }, ms);
     }
 
-    /* Popups */
+    /* Popups (Desktop / TV) */
     function closeAllPops(exceptId = "") {
       document.querySelectorAll(".pop-menu.open").forEach((el) => {
         if (el.id !== exceptId) el.classList.remove("open");
@@ -3163,9 +3619,7 @@
       }
     }
 
-    /* =========================================================================
-       DYNAMIC LIVE TV & YPLAY DRAWER LISTS
-    ========================================================================= */
+    /* Dynamic Live TV & YPlay Drawer Lists */
     function renderLiveListPane() {
       const online = getOnlineChannels();
       document.getElementById("liveBadge").textContent = String(online.length);
@@ -3256,7 +3710,7 @@
     }
 
     function openDrawer(forcedTab = null) {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       const targetTab = forcedTab || (isLive ? "live" : "yplay");
       if (isPortraitDocked()) {
         selectDrawerTab(targetTab, true);
@@ -3270,6 +3724,7 @@
       lastHudFocusEl = isLive ? menuBtn : centerPlayBtn;
       exitScrubMode(false);
       closeAllPops();
+      closeMobSettings();
       hideHud();
 
       if (!isLive && activeYPlayId && !video.paused) {
@@ -3312,6 +3767,11 @@
       if (resumeIfNeeded && !isLive && activeYPlayId && wasPlayingBeforeDrawer && !isSystemStopped) {
         wasPlayingBeforeDrawer = false;
         safePlayVideo();
+      } else if (!isLive && !activeYPlayId && !isSystemStopped && !launchOpen && !offlineOpen) {
+        /* Guarantee menu recovery if user closed drawer before picking a movie */
+        if (!IS_MOBILE_CLIENT) {
+          setTimeout(() => idleMenuBtn.focus({ preventScroll: true }), 40);
+        }
       }
     }
 
@@ -3329,7 +3789,7 @@
     }
 
     function pickChannel(num) {
-      if (isSystemStopped) return;
+      if (isSystemStopped || offlineOpen) return;
       const ch = getOnlineChannels().find((c) => Number(c.num) === Number(num));
       if (!ch) return;
       wasPlayingBeforeDrawer = false;
@@ -3338,7 +3798,7 @@
     }
 
     function pickMovie(idx) {
-      if (isSystemStopped) return;
+      if (isSystemStopped || offlineOpen) return;
       wasPlayingBeforeDrawer = false;
       if (!isPortraitDocked()) closeDrawer(false);
       loadYPlay(idx, true);
@@ -3351,7 +3811,6 @@
       hudMeta.classList.toggle("hidden", !vod);
       centerPlayBtn.classList.toggle("hidden", !vod);
       progressRow.classList.toggle("hidden", !vod);
-      muteBtn.classList.toggle("hidden", !vod);
       speedWrap.classList.toggle("hidden", !vod);
 
       if (!vod) {
@@ -3447,36 +3906,15 @@
       resetHudTimer();
     }
 
-    /* YPlay Quality Menu: Hidden while actively storing; unlocked once stored or in direct play */
+    /* YPlay Quality Menu (Hidden while storing) */
     function renderVodQualMenu() {
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
-      if (!item || String(item.ingest_state || "").toLowerCase() === "storing") {
+      const list = getAvailableVodQualityOptions(item);
+      if (!list.length) {
         qualWrap.classList.add("hidden");
         qualMenu.innerHTML = "";
         return;
       }
-
-      const nativeLabel = normalizeVodQualityLabel(item);
-      const nativeRank = qualityRank(nativeLabel);
-
-      const list = [{ q: "orig", label: nativeLabel }];
-      const lowerOptions = [
-        { q: "720", label: "720p", rank: 720 },
-        { q: "480", label: "480p", rank: 480 },
-        { q: "360", label: "360p", rank: 360 }
-      ];
-      for (const opt of lowerOptions) {
-        if (opt.rank < nativeRank) {
-          list.push({ q: opt.q, label: opt.label });
-        }
-      }
-
-      if (list.length < 2) {
-        qualWrap.classList.add("hidden");
-        qualMenu.innerHTML = "";
-        return;
-      }
-
       qualWrap.classList.remove("hidden");
       qualMenu.innerHTML = list.map((x) =>
         `<button class="pop-opt ${vodQuality === x.q ? "active" : ""}" data-q="${x.q}" onclick="setVodQuality('${x.q}');">${x.label}</button>`
@@ -3627,7 +4065,7 @@
       resetHudTimer();
     }
 
-    /* Smooth Preview Progress Bar (Temporary Preview While Dragging, Commits ONLY on OK/Release) */
+    /* Smooth Preview Progress Bar */
     function renderProgressVisual(curSec, durSec) {
       const ratio = durSec > 0 ? Math.max(0, Math.min(1, curSec / durSec)) : 0;
       const trackWidth = progressBar.clientWidth || 0;
@@ -3662,11 +4100,8 @@
       scrubStepCount = 0;
       scrubLastDir = "";
       progressBar.classList.remove("scrubbing", "touch-drag");
-      if (commitSeek) {
-        seekYPlayTo(target);
-      } else {
-        renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
-      }
+      if (commitSeek) seekYPlayTo(target);
+      else renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
       resetHudTimer();
     }
 
@@ -3674,11 +4109,8 @@
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       const now = Date.now();
-      if (now - scrubLastAt < 450 && scrubLastDir === dir) {
-        scrubStepCount += 1;
-      } else {
-        scrubStepCount = 1;
-      }
+      if (now - scrubLastAt < 450 && scrubLastDir === dir) scrubStepCount += 1;
+      else scrubStepCount = 1;
       scrubLastDir = dir;
       scrubLastAt = now;
 
@@ -3743,20 +4175,16 @@
       exitScrubMode(false);
     }, { passive: true });
 
-    /* Seek & Per-Device Monotonic Progress Protection */
     function getEffectiveDuration() {
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       const itemDur = item && Number(item.duration) > 0 ? Number(item.duration) : 0;
       const isLargeFile = item && Number(item.file_size) > 20 * 1024 * 1024;
-
       if (transcodeMode) {
         if (itemDur > 0) return itemDur;
         return isFinite(video.duration) && video.duration > 0 ? baseOffset + video.duration : 0;
       }
       const vidDur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-      if (isLargeFile && vidDur > 0 && vidDur < 30 && itemDur >= 30) {
-        return itemDur;
-      }
+      if (isLargeFile && vidDur > 0 && vidDur < 30 && itemDur >= 30) return itemDur;
       return Math.max(vidDur, itemDur);
     }
 
@@ -3795,7 +4223,7 @@
     }
 
     function queueSeekDelta(sec) {
-      if (isLive || !activeYPlayId || isSystemStopped || isScrubbing || launchOpen) return;
+      if (isLive || !activeYPlayId || isSystemStopped || isScrubbing || launchOpen || offlineOpen) return;
       const dur = getEffectiveDuration();
       if (dur <= 0) return;
       pendingSeekDelta += sec;
@@ -3815,7 +4243,7 @@
     }
 
     function seekYPlayTo(targetSec) {
-      if (isLive || !activeYPlayId || isSystemStopped || launchOpen) return;
+      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen) return;
       const dur = getEffectiveDuration();
       const clamped = Math.max(0, dur > 1 ? Math.min(dur - 1, targetSec) : targetSec);
       const floored = Math.floor(clamped);
@@ -3844,7 +4272,7 @@
 
     /* Touch Tap & Double-Tap on Video Stage */
     stage.addEventListener("click", (e) => {
-      if (isSystemStopped || launchOpen || (drawerOpen && !isPortraitDocked()) || playerError.classList.contains("show")) return;
+      if (isSystemStopped || launchOpen || offlineOpen || mobSheetOpen || (drawerOpen && !isPortraitDocked()) || playerError.classList.contains("show")) return;
       if (hasOpenPop()) {
         const trigger = activePopupTrigger;
         closeAllPops();
@@ -3852,7 +4280,10 @@
         return;
       }
 
-      if (!isLive && !activeYPlayId) return;
+      if (!isLive && !activeYPlayId) {
+        openDrawer("yplay");
+        return;
+      }
 
       if (isLive) {
         if (video.paused) safePlayVideo();
@@ -3980,22 +4411,30 @@
         video.removeAttribute("src");
         video.load();
       } catch (_) {}
+      video.style.width = "100%";
+      video.style.height = "100%";
     }
 
     async function resolveDirectTunnel() {
+      if (!navigator.onLine) return false;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 4000);
         const res = await fetch(`${WORKER_URL}/health?t=${Date.now()}`, { cache: "no-store", signal: ctrl.signal });
         clearTimeout(tid);
+        if (!res.ok) return false;
         const data = await res.json();
         if (data && typeof data.stopped === "boolean") {
           await applySystemStopped(data.stopped);
         }
         if (data && typeof data.tunnel_url === "string" && data.tunnel_url.startsWith("https://")) {
           DIRECT_STREAM_URL = data.tunnel_url;
+          lastDirectTunnelOk = true;
         }
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
 
     function extractUniqueLiveAudio(list) {
@@ -4011,7 +4450,7 @@
     }
 
     function startHlsUrl(url, ch, autoPlay, session) {
-      if (session !== playSessionId || isSystemStopped || launchOpen) return;
+      if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
       if (hls) { hls.destroy(); hls = null; }
       if (window.Hls && window.Hls.isSupported()) {
         hls = new Hls({
@@ -4029,7 +4468,7 @@
         hls.loadSource(url);
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen) return;
+          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set((hls.levels || []).map((lv) => lv.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
           updateLiveQualUi();
@@ -4061,7 +4500,12 @@
     }
 
     async function handleLiveFallback(ch, autoPlay, session) {
-      if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || !isLive || isZapping || isSystemStopped || launchOpen) return;
+      if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || !isLive || isZapping || isSystemStopped || launchOpen || offlineOpen) return;
+
+      if (!navigator.onLine) {
+        showOfflineScreen();
+        return;
+      }
 
       if (liveStage === 0 && video.canPlayType("application/vnd.apple.mpegurl")) {
         liveStage = 1;
@@ -4084,7 +4528,7 @@
 
     /* Fast Dish Channel Zapping */
     function zapChannel(step) {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       const online = getOnlineChannels();
       if (!online.length) return;
 
@@ -4120,12 +4564,12 @@
     }
 
     async function playChannel(ch, autoPlay = true, resetErrorFlag = true) {
-      if (isSystemStopped || launchOpen || !ch) return;
+      if (isSystemStopped || launchOpen || offlineOpen || !ch) return;
       const session = ++playSessionId;
       isZapping = false;
       hideIdleStage();
       await cleanupPlayers();
-      if (session !== playSessionId || isSystemStopped || launchOpen) return;
+      if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       if (resetErrorFlag) channelErrorReported = false;
       activeChannelNum = Number(ch.num);
@@ -4158,7 +4602,8 @@
       clearTimeout(channelWatchdogTimer);
       channelWatchdogTimer = setTimeout(() => {
         if (session === playSessionId && isLive && Number(activeChannelNum) === Number(ch.num) && !video.classList.contains("has-frame")) {
-          reportAndHandleChannelFailure(ch);
+          if (!navigator.onLine) showOfflineScreen();
+          else reportAndHandleChannelFailure(ch);
         }
       }, 12000);
 
@@ -4167,7 +4612,7 @@
       if (isDash && window.shaka && shaka.Player.isBrowserSupported()) {
         shakaPlayer = new shaka.Player();
         await shakaPlayer.attach(video);
-        if (session !== playSessionId || isSystemStopped || launchOpen) return;
+        if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
         const cfg = {
           abr: { enabled: true },
@@ -4189,7 +4634,7 @@
         });
         try {
           await shakaPlayer.load(ch.url);
-          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen) return;
+          if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(shakaPlayer.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
           updateLiveQualUi();
@@ -4219,7 +4664,6 @@
       }
     }
 
-    /* Per-Device Stream URL (Simultaneous TV + Phone playback) */
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
       const encId = encodeURIComponent(itemId);
       const devQs = `device_id=${encodeURIComponent(DEVICE_ID)}`;
@@ -4230,7 +4674,7 @@
     }
 
     function restartYPlayAt(targetSec, isExplicit = false) {
-      if (isSystemStopped || launchOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen) return;
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       if (!item) return;
       playSessionId++;
@@ -4255,7 +4699,7 @@
     }
 
     async function loadYPlay(idx, autoPlay = true, forceOffset = null) {
-      if (isSystemStopped || launchOpen || idx < 0 || idx >= yplayItems.length) return;
+      if (isSystemStopped || launchOpen || offlineOpen || idx < 0 || idx >= yplayItems.length) return;
       const item = yplayItems[idx];
       if (!item) return;
 
@@ -4268,7 +4712,7 @@
       isZapping = false;
       hideIdleStage();
       await cleanupPlayers();
-      if (session !== playSessionId || isSystemStopped || launchOpen) return;
+      if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       activeChannelNum = 0;
       activeChannelStreamSig = "";
@@ -4321,7 +4765,7 @@
     }
 
     function toggleVodPlay() {
-      if (isLive || !activeYPlayId || isSystemStopped || launchOpen) return;
+      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen) return;
       lastHudFocusEl = centerPlayBtn;
       if (!IS_MOBILE_CLIENT) centerPlayBtn.focus({ preventScroll: true });
       if (video.paused) {
@@ -4333,18 +4777,10 @@
       }
     }
 
-    function toggleMute() {
-      userMuted = !userMuted;
-      autoMutedForBoot = false;
-      video.muted = userMuted;
-      lastHudFocusEl = muteBtn;
-      syncIcons();
-      resetHudTimer();
-    }
-
     /* Video Events */
     video.addEventListener("loadedmetadata", () => {
       hideError();
+      fitVideoFrameToStage();
       if (!isLive) {
         video.playbackRate = currentSpeed;
         const dur = getEffectiveDuration();
@@ -4358,50 +4794,44 @@
 
     video.addEventListener("loadeddata", () => {
       hideError();
-      if (!isLive && video.videoWidth > 0) {
-        video.classList.add("has-frame");
-      }
+      fitVideoFrameToStage();
+      if (!isLive && video.videoWidth > 0) video.classList.add("has-frame");
     });
 
     video.addEventListener("playing", () => {
-      if (isSystemStopped || launchOpen) {
+      if (isSystemStopped || launchOpen || offlineOpen) {
         video.pause();
         return;
       }
       hideError();
       hideLoading();
       clearTimeout(channelWatchdogTimer);
+      fitVideoFrameToStage();
       video.classList.add("has-frame");
       sendDevicePing();
 
       clearTimeout(unmuteTimer);
       unmuteTimer = setTimeout(() => {
-        if (!isSystemStopped && !launchOpen && !userMuted && !autoMutedForBoot) {
+        if (!isSystemStopped && !launchOpen && !offlineOpen && !autoMutedForBoot) {
           video.muted = false;
         }
         syncIcons();
       }, 60);
 
       syncIcons();
-      if (isHudVisible() && !isScrubbing) resetHudTimer(3200);
+      if (isHudVisible() && !isScrubbing && !mobSheetOpen) resetHudTimer(3200);
     });
 
     video.addEventListener("waiting", () => {
-      if (!video.paused && !isZapping && !isSystemStopped && !launchOpen) {
-        showLoading(false);
-      }
+      if (!video.paused && !isZapping && !isSystemStopped && !launchOpen && !offlineOpen) showLoading(false);
     });
 
     video.addEventListener("stalled", () => {
-      if (!video.paused && !isZapping && !isSystemStopped && !launchOpen) {
-        showLoading(false);
-      }
+      if (!video.paused && !isZapping && !isSystemStopped && !launchOpen && !offlineOpen) showLoading(false);
     });
 
     video.addEventListener("canplay", () => {
-      if (!video.paused && !isSystemStopped && !launchOpen) {
-        hideLoading();
-      }
+      if (!video.paused && !isSystemStopped && !launchOpen && !offlineOpen) hideLoading();
     });
 
     video.addEventListener("pause", () => {
@@ -4411,14 +4841,18 @@
         safeSetStorage(devProgressKey(activeYPlayId), String(Math.floor(maxConfirmedPos)));
         syncProgressToServer(activeYPlayId, maxConfirmedPos, false, false);
       }
-      if (!isLive && activeYPlayId && (!drawerOpen || isPortraitDocked()) && !shuttingDown && !isSystemStopped && !launchOpen && video.getAttribute("src")) {
+      if (!isLive && activeYPlayId && (!drawerOpen || isPortraitDocked()) && !shuttingDown && !isSystemStopped && !launchOpen && !offlineOpen && video.getAttribute("src")) {
         showHud(centerPlayBtn, 6000);
         clearTimeout(hudTimer);
       }
     });
 
     video.addEventListener("error", async () => {
-      if (shuttingDown || isZapping || isSystemStopped || launchOpen || !video.getAttribute("src")) return;
+      if (shuttingDown || isZapping || isSystemStopped || launchOpen || offlineOpen || !video.getAttribute("src")) return;
+      if (!navigator.onLine) {
+        showOfflineScreen();
+        return;
+      }
       if (isLive) {
         const ch = allChannels.find((c) => Number(c.num) === Number(activeChannelNum));
         if (ch) handleLiveFallback(ch, true, playSessionId);
@@ -4446,7 +4880,11 @@
 
         if (errorRetries < 3) {
           errorRetries += 1;
-          await resolveDirectTunnel();
+          const ok = await resolveDirectTunnel();
+          if (!ok && !navigator.onLine) {
+            showOfflineScreen();
+            return;
+          }
           restartYPlayAt(maxConfirmedPos || getEffectiveTime(), false);
         } else {
           showSimpleError("Playback Error", "Unable to continue playback right now. Tap Retry to resume from your saved position.", "Retry", "vod_retry");
@@ -4455,7 +4893,7 @@
     });
 
     video.addEventListener("timeupdate", () => {
-      if (isLive || isSystemStopped || launchOpen) return;
+      if (isLive || isSystemStopped || launchOpen || offlineOpen) return;
       const rawCur = getEffectiveTime();
       const dur = getEffectiveDuration();
 
@@ -4482,9 +4920,7 @@
       }
 
       const displayPos = maxConfirmedPos || rawCur;
-      if (!isScrubbing && pendingSeekDelta === 0) {
-        renderProgressVisual(displayPos, dur);
-      }
+      if (!isScrubbing && pendingSeekDelta === 0) renderProgressVisual(displayPos, dur);
       renderActiveSubtitle(displayPos);
 
       const now = Date.now();
@@ -4500,7 +4936,7 @@
 
     video.addEventListener("ended", () => {
       hideLoading();
-      if (isLive || launchOpen) return;
+      if (isLive || launchOpen || offlineOpen) return;
       const dur = getEffectiveDuration();
       const finalPos = maxConfirmedPos || getEffectiveTime();
 
@@ -4511,9 +4947,7 @@
         }
         maxConfirmedPos = 0;
         const curIdx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
-        if (!isSystemStopped && curIdx >= 0 && curIdx + 1 < yplayItems.length) {
-          loadYPlay(curIdx + 1, true);
-        }
+        if (!isSystemStopped && curIdx >= 0 && curIdx + 1 < yplayItems.length) loadYPlay(curIdx + 1, true);
       } else if (activeYPlayId && finalPos > 5 && errorRetries < 3) {
         errorRetries += 1;
         restartYPlayAt(finalPos, false);
@@ -4521,7 +4955,7 @@
     });
 
     /* =========================================================================
-       ANDROID TV 4-WAY REMOTE + OK + BACK CONTROLLER
+       FAST ANDROID TV 4-WAY REMOTE + OK + BACK CONTROLLER
     ========================================================================= */
     function getDir(e) {
       if (e.key === "ArrowUp" || e.keyCode === 38 || e.keyCode === 19) return "UP";
@@ -4556,7 +4990,7 @@
     function getVisibleRowButtons() {
       const ids = isLive
         ? ["menuBtn", "aspectBtn", "langBtn", "qualBtn"]
-        : ["aspectBtn", "muteBtn", "langBtn", "subBtn", "qualBtn", "speedBtn"];
+        : ["aspectBtn", "langBtn", "subBtn", "qualBtn", "speedBtn"];
       return ids
         .map((id) => document.getElementById(id))
         .filter((el) => el && !el.classList.contains("hidden") && el.closest(".hidden") === null);
@@ -4568,7 +5002,6 @@
       const ok = isOkKey(e);
       const active = document.activeElement;
 
-      /* 1. Back Button */
       if (isBackKey(e)) {
         if (processBackAction()) {
           e.preventDefault();
@@ -4582,48 +5015,42 @@
         return;
       }
 
-      /* 2. 2-Box Launch Screen D-Pad Navigation */
+      /* 1. Offline Screen Navigation (TV Remote Friendly) */
+      if (offlineOpen) {
+        const wifiVisible = !offlineWifiBtn.classList.contains("hidden");
+        if (wifiVisible && (dir === "LEFT" || dir === "RIGHT")) {
+          e.preventDefault();
+          (active === offlineRetryBtn ? offlineWifiBtn : offlineRetryBtn).focus({ preventScroll: true });
+        } else if (ok) {
+          e.preventDefault();
+          (active === offlineWifiBtn && wifiVisible ? offlineWifiBtn : offlineRetryBtn).click();
+        }
+        return;
+      }
+
+      /* 2. Clean 2-Box Launch Screen D-Pad Navigation */
       if (launchOpen) {
-        const grid = [
-          [launchLiveBtn, launchYPlayBtn],
-          [defLiveToggle, defYPlayToggle]
-        ];
-        if (ok && active && launchScreen.contains(active)) {
+        if (ok && (active === launchLiveBtn || active === launchYPlayBtn)) {
           e.preventDefault();
           active.click();
           return;
         }
-        let r = -1, c = -1;
-        for (let ri = 0; ri < 2; ri++) {
-          const ci = grid[ri].indexOf(active);
-          if (ci >= 0) { r = ri; c = ci; break; }
-        }
-        if (dir) {
+        if (dir === "RIGHT") {
           e.preventDefault();
-          if (r < 0) {
-            launchLiveBtn.focus({ preventScroll: true });
-            return;
-          }
-          if (dir === "RIGHT") c = 1;
-          else if (dir === "LEFT") c = 0;
-          else if (dir === "DOWN") r = 1;
-          else if (dir === "UP") r = 0;
-          grid[r][c].focus({ preventScroll: true });
+          launchYPlayBtn.focus({ preventScroll: true });
+        } else if (dir === "LEFT") {
+          e.preventDefault();
+          launchLiveBtn.focus({ preventScroll: true });
+        } else if (dir === "DOWN" || dir === "UP") {
+          e.preventDefault();
+          if (active !== launchLiveBtn && active !== launchYPlayBtn) launchLiveBtn.focus({ preventScroll: true });
         }
         return;
       }
 
       /* 3. Hardware Channel / Media Keys */
-      if ((k === "ChannelUp" || k === "PageUp") && isLive && !drawerOpen) {
-        e.preventDefault();
-        zapChannel(1);
-        return;
-      }
-      if ((k === "ChannelDown" || k === "PageDown") && isLive && !drawerOpen) {
-        e.preventDefault();
-        zapChannel(-1);
-        return;
-      }
+      if ((k === "ChannelUp" || k === "PageUp") && isLive && !drawerOpen) { e.preventDefault(); zapChannel(1); return; }
+      if ((k === "ChannelDown" || k === "PageDown") && isLive && !drawerOpen) { e.preventDefault(); zapChannel(-1); return; }
       if ((k === "MediaPlayPause" || k === " ") && !isLive && activeYPlayId && !drawerOpen && active !== progressBar) {
         if (active && active.tagName === "BUTTON") return;
         e.preventDefault();
@@ -4638,23 +5065,18 @@
         const eMenuBtn = document.getElementById("errMenuBtn");
         if (dir === "LEFT" || dir === "RIGHT") {
           e.preventDefault();
-          (active === errPrimaryBtn ? eMenuBtn : errPrimaryBtn).focus();
+          (active === errPrimaryBtn ? eMenuBtn : errPrimaryBtn).focus({ preventScroll: true });
         } else if (dir === "UP" && isLive) {
-          e.preventDefault();
-          hideError();
-          zapChannel(1);
+          e.preventDefault(); hideError(); zapChannel(1);
         } else if (dir === "DOWN" && isLive) {
-          e.preventDefault();
-          hideError();
-          zapChannel(-1);
+          e.preventDefault(); hideError(); zapChannel(-1);
         } else if (ok && active) {
-          e.preventDefault();
-          active.click();
+          e.preventDefault(); active.click();
         }
         return;
       }
 
-      /* 5. Side Drawer Navigation (Includes Footer Startup Default Selector) */
+      /* 5. Snappy Side Drawer Navigation (55ms repeat) */
       if (drawerOpen && !isPortraitDocked()) {
         const pane = drawerTab === "live" ? liveListPane : yplayListPane;
         const items = Array.from(pane.querySelectorAll(".d-item"));
@@ -4676,8 +5098,7 @@
             centerDrawerItem(firstItem);
             firstItem.focus({ preventScroll: true });
           } else if (ok) {
-            e.preventDefault();
-            active.click();
+            e.preventDefault(); active.click();
           }
           return;
         }
@@ -4692,15 +5113,10 @@
           } else if (dir === "UP") {
             e.preventDefault();
             const lastItem = items[items.length - 1];
-            if (lastItem) {
-              centerDrawerItem(lastItem);
-              lastItem.focus({ preventScroll: true });
-            } else {
-              (drawerTab === "live" ? tabLive : tabYPlay).focus({ preventScroll: true });
-            }
+            if (lastItem) { centerDrawerItem(lastItem); lastItem.focus({ preventScroll: true }); }
+            else (drawerTab === "live" ? tabLive : tabYPlay).focus({ preventScroll: true });
           } else if (ok) {
-            e.preventDefault();
-            active.click();
+            e.preventDefault(); active.click();
           }
           return;
         }
@@ -4708,7 +5124,7 @@
         if (curIdx >= 0) {
           if (dir === "DOWN" || dir === "UP") {
             e.preventDefault();
-            if (e.repeat && now - lastDrawerNavAt < 150) return;
+            if (e.repeat && now - lastDrawerNavAt < 55) return;
             lastDrawerNavAt = now;
 
             if (dir === "DOWN") {
@@ -4731,8 +5147,7 @@
               }
             }
           } else if (ok) {
-            e.preventDefault();
-            items[curIdx].click();
+            e.preventDefault(); items[curIdx].click();
           }
           return;
         }
@@ -4740,15 +5155,12 @@
         if (dir) {
           e.preventDefault();
           const firstItem = items[0];
-          if (firstItem) {
-            centerDrawerItem(firstItem);
-            firstItem.focus({ preventScroll: true });
-          }
+          if (firstItem) { centerDrawerItem(firstItem); firstItem.focus({ preventScroll: true }); }
         }
         return;
       }
 
-      /* 6. Open Popup Submenu (Natural Stop at Top & Bottom — No Looping) */
+      /* 6. Open Popup Submenu (Stops naturally at top & bottom) */
       if (hasOpenPop()) {
         const openMenu = document.querySelector(".pop-menu.open");
         const opts = Array.from(openMenu.querySelectorAll(".pop-opt"));
@@ -4768,24 +5180,15 @@
             prevOpt.scrollIntoView({ block: "nearest" });
           }
         } else if (ok && idx >= 0) {
-          e.preventDefault();
-          opts[idx].click();
+          e.preventDefault(); opts[idx].click();
         }
         return;
       }
 
       /* 7. LIVE TV REMOTE RULES */
       if (isLive) {
-        if (dir === "UP") {
-          e.preventDefault();
-          zapChannel(1);
-          return;
-        }
-        if (dir === "DOWN") {
-          e.preventDefault();
-          zapChannel(-1);
-          return;
-        }
+        if (dir === "UP") { e.preventDefault(); zapChannel(1); return; }
+        if (dir === "DOWN") { e.preventDefault(); zapChannel(-1); return; }
         if (dir === "LEFT" || dir === "RIGHT" || ok) {
           if (!isHudVisible()) {
             e.preventDefault();
@@ -4814,15 +5217,17 @@
         return;
       }
 
-      /* 8. YPLAY PURE FULLSCREEN */
-      if (!isHudVisible()) {
-        if (!activeYPlayId) {
-          if (ok || dir) {
-            e.preventDefault();
-            openDrawer("yplay");
-          }
-          return;
+      /* 8. YPLAY IDLE (Menu closed before picking a movie — instant reopen) */
+      if (!activeYPlayId) {
+        if (ok || dir) {
+          e.preventDefault();
+          openDrawer("yplay");
         }
+        return;
+      }
+
+      /* 9. YPLAY PURE FULLSCREEN */
+      if (!isHudVisible()) {
         if (dir === "LEFT" || dir === "RIGHT") {
           e.preventDefault();
           if (e.repeat) return;
@@ -4844,40 +5249,33 @@
         return;
       }
 
-      /* 9. YPLAY HUD VISIBLE */
+      /* 10. YPLAY HUD VISIBLE */
       if (!isScrubbing) resetHudTimer(4200);
       const bottomBtns = getVisibleRowButtons();
       const bIdx = bottomBtns.indexOf(active);
 
       if (active === progressBar) {
         if (ok) {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           if (isScrubbing) exitScrubMode(true);
           else enterScrubMode();
           return;
         }
         if (dir === "LEFT" || dir === "RIGHT") {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           if (!isScrubbing) enterScrubMode();
           stepScrubPreview(dir);
           return;
         }
         if (dir === "UP") {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           exitScrubMode(false);
-          if (!centerPlayBtn.classList.contains("loading-hide")) {
-            centerPlayBtn.focus({ preventScroll: true });
-          } else {
-            menuBtn.focus({ preventScroll: true });
-          }
+          if (!centerPlayBtn.classList.contains("loading-hide")) centerPlayBtn.focus({ preventScroll: true });
+          else menuBtn.focus({ preventScroll: true });
           return;
         }
         if (dir === "DOWN") {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           exitScrubMode(false);
           bottomBtns[0]?.focus({ preventScroll: true });
           return;
@@ -4888,29 +5286,18 @@
       if (active === menuBtn) {
         if (dir === "DOWN" || dir === "RIGHT") {
           e.preventDefault();
-          if (!centerPlayBtn.classList.contains("loading-hide")) {
-            centerPlayBtn.focus({ preventScroll: true });
-          } else {
-            progressBar.focus({ preventScroll: true });
-          }
+          if (!centerPlayBtn.classList.contains("loading-hide")) centerPlayBtn.focus({ preventScroll: true });
+          else progressBar.focus({ preventScroll: true });
         } else if (ok) {
-          e.preventDefault();
-          menuBtn.click();
+          e.preventDefault(); menuBtn.click();
         }
         return;
       }
 
       if (active === centerPlayBtn) {
-        if (dir === "UP" || dir === "LEFT") {
-          e.preventDefault();
-          menuBtn.focus({ preventScroll: true });
-        } else if (dir === "DOWN" || dir === "RIGHT") {
-          e.preventDefault();
-          progressBar.focus({ preventScroll: true });
-        } else if (ok) {
-          e.preventDefault();
-          centerPlayBtn.click();
-        }
+        if (dir === "UP" || dir === "LEFT") { e.preventDefault(); menuBtn.focus({ preventScroll: true }); }
+        else if (dir === "DOWN" || dir === "RIGHT") { e.preventDefault(); progressBar.focus({ preventScroll: true }); }
+        else if (ok) { e.preventDefault(); centerPlayBtn.click(); }
         return;
       }
 
@@ -4925,25 +5312,19 @@
           e.preventDefault();
           progressBar.focus({ preventScroll: true });
         } else if (ok) {
-          e.preventDefault();
-          active.click();
+          e.preventDefault(); active.click();
         }
         return;
       }
 
       if (dir || ok) {
         e.preventDefault();
-        if (!centerPlayBtn.classList.contains("loading-hide")) {
-          centerPlayBtn.focus({ preventScroll: true });
-        } else {
-          menuBtn.focus({ preventScroll: true });
-        }
+        if (!centerPlayBtn.classList.contains("loading-hide")) centerPlayBtn.focus({ preventScroll: true });
+        else menuBtn.focus({ preventScroll: true });
       }
     }, true);
 
-    /* =========================================================================
-       LIVE DATA FETCHERS (CHANNELS & PER-DEVICE YPLAY LIBRARY)
-    ========================================================================= */
+    /* Formatting & Data Fetchers */
     function fmt(t) {
       if (!isFinite(t) || t < 0) return "00:00";
       const total = Math.floor(t);
@@ -4968,18 +5349,14 @@
     }
 
     async function fetchChannels(preserveFocus = true) {
+      if (!navigator.onLine) return false;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 5500);
-        const res = await fetch(`${WORKER_URL}/api/channels?t=${Date.now()}`, {
-          cache: "no-store",
-          signal: ctrl.signal,
-        });
+        const res = await fetch(`${WORKER_URL}/api/channels?t=${Date.now()}`, { cache: "no-store", signal: ctrl.signal });
         clearTimeout(tid);
         const data = await res.json();
-        if (data && typeof data.stopped === "boolean") {
-          await applySystemStopped(data.stopped);
-        }
+        if (data && typeof data.stopped === "boolean") await applySystemStopped(data.stopped);
         const nextList = Array.isArray(data.channels) ? data.channels : [];
         const sig = JSON.stringify(nextList.map((c) => [c.num, c.name, c.url, c.logo, c.status, c.kid || "", c.key || ""]));
         if (sig !== channelsSig) {
@@ -4998,12 +5375,11 @@
           }
 
           const online = getOnlineChannels();
-          if (!launchOpen && isLive && !isSystemStopped) {
+          if (!launchOpen && !offlineOpen && isLive && !isSystemStopped) {
             const curCh = online.find((c) => Number(c.num) === Number(activeChannelNum));
             if (!curCh) {
-              if (online.length > 0) {
-                playChannel(online[0], true, true);
-              } else {
+              if (online.length > 0) playChannel(online[0], true, true);
+              else {
                 await cleanupPlayers();
                 showSimpleError(
                   "Live TV Temporarily Unavailable",
@@ -5023,40 +5399,29 @@
             }
           }
         }
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
 
     async function fetchYPlay(preserveDrawerFocus = true) {
+      if (!navigator.onLine) return false;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 7000);
         const res = await fetch(
           `${WORKER_URL}/api/yplay/library?device_id=${encodeURIComponent(DEVICE_ID)}&t=${Date.now()}`,
-          {
-            cache: "no-store",
-            signal: ctrl.signal,
-          }
+          { cache: "no-store", signal: ctrl.signal }
         );
         clearTimeout(tid);
         const data = await res.json();
-        if (data && typeof data.stopped === "boolean") {
-          await applySystemStopped(data.stopped);
-        }
+        if (data && typeof data.stopped === "boolean") await applySystemStopped(data.stopped);
         const nextItems = Array.isArray(data.items) ? data.items : [];
         const sig = JSON.stringify(nextItems.map((x) => [
-          x.id,
-          x.title,
-          x.source_type,
-          x.ingest_state,
-          x.ingest_progress,
-          x.quality,
-          x.width,
-          x.height,
-          x.compat_audio,
-          x.duration,
-          x.status,
-          (x.audio_tracks || []).length,
-          (x.subtitles || []).length
+          x.id, x.title, x.source_type, x.ingest_state, x.ingest_progress,
+          x.quality, x.width, x.height, x.compat_audio, x.duration, x.status,
+          (x.audio_tracks || []).length, (x.subtitles || []).length
         ]));
         if (sig !== yplaySig) {
           const prevFocusedYpIdx = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "yplay" && document.activeElement?.dataset?.yp !== undefined)
@@ -5068,7 +5433,7 @@
           yplayItems = nextItems;
           updateLaunchCounts();
 
-          if (!launchOpen && !isLive && activeYPlayId) {
+          if (!launchOpen && !offlineOpen && !isLive && activeYPlayId) {
             const newIdx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
             activeYPlayIdx = newIdx;
             if (newIdx >= 0) {
@@ -5082,37 +5447,30 @@
               const cleanA = getCleanVodAudioTracks(item);
               const cleanS = getCleanVodSubtitles(item);
               const nextTrackSig = JSON.stringify([item.id, cleanA.map((t) => t.index), cleanS.map((s) => s.index)]);
-              if (nextTrackSig !== populatedTracksSig) {
-                populateYPlayTracks(item, true);
-              }
+              if (nextTrackSig !== populatedTracksSig) populateYPlayTracks(item, true);
               renderVodQualMenu();
-              if (!isScrubbing) {
-                renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
-              }
+              if (!isScrubbing) renderProgressVisual(maxConfirmedPos || getEffectiveTime(), getEffectiveDuration());
             } else {
               const oldItem = prevItems.find((x) => String(x.id) === String(activeYPlayId));
               if (oldItem && oldItem.source_type === "http") {
                 const oldIdx = prevItems.indexOf(oldItem);
                 showHudToast(`Link expired: ${String(oldItem.title || "Direct link").slice(0, 26)} — switching to next file`, 2600);
-                if (yplayItems.length > 0) {
-                  loadYPlay(oldIdx >= 0 && oldIdx < yplayItems.length ? oldIdx : 0, true);
-                } else {
+                if (yplayItems.length > 0) loadYPlay(oldIdx >= 0 && oldIdx < yplayItems.length ? oldIdx : 0, true);
+                else {
                   const online = getOnlineChannels();
                   if (online.length) playChannel(online[0], true, true);
                 }
-              } else if (yplayItems.length > 0) {
-                loadYPlay(0, true);
-              } else {
+              } else if (yplayItems.length > 0) loadYPlay(0, true);
+              else {
                 const online = getOnlineChannels();
                 if (online.length) playChannel(online[0], true, true);
               }
             }
-          } else if (!launchOpen && !isLive && !activeYPlayId) {
-            if (yplayItems.length > 0) {
-              showIdleStage("Select a movie from YPlay", "Choose a movie from the list to play");
-            } else {
-              showIdleStage("No movies in YPlay yet", "Use /YPlay → Add in Telegram bot");
-            }
+          } else if (!launchOpen && !offlineOpen && !isLive && !activeYPlayId) {
+            showIdleStage(
+              yplayItems.length ? "Select a movie from YPlay" : "No movies in YPlay yet",
+              yplayItems.length ? "Choose a movie from the list to play" : "Use /YPlay → Add in Telegram bot"
+            );
             syncPortraitMeta();
           }
 
@@ -5123,7 +5481,10 @@
             if (targetEl) targetEl.focus({ preventScroll: true });
           }
         }
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
 
     function esc(s) {
@@ -5165,10 +5526,15 @@
       if (document.visibilityState === "visible") {
         shuttingDown = false;
         offlineBeaconSent = false;
+        if (!navigator.onLine) {
+          showOfflineScreen();
+          return;
+        }
+        await checkSystemStateFast();
         await resolveDirectTunnel();
         sendDevicePing();
         connectSystemEvents();
-        if (isSystemStopped || launchOpen) return;
+        if (isSystemStopped || launchOpen || offlineOpen) return;
         if (!isLive && activeYPlayId && !video.getAttribute("src")) {
           const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
           if (idx >= 0) loadYPlay(idx, false, maxConfirmedPos || null);
@@ -5178,7 +5544,7 @@
       }
     });
 
-    /* Init Startup Mode, Orientation Layout & Experience */
+    /* Instant Frame-0 Boot Orchestration */
     syncIcons();
     syncDefaultModeUi();
     applyAspectMode(0, false);
@@ -5188,38 +5554,73 @@
     resolveHighEntropyModel();
 
     (async () => {
-      await resolveDirectTunnel();
+      const defMode = getDefaultStartupMode();
+
+      if (!defMode) {
+        /* 2-box picker is already shown at frame 0 via html.boot-ask! */
+        launchOpen = true;
+        if (!IS_MOBILE_CLIENT) setTimeout(() => launchLiveBtn.focus({ preventScroll: true }), 20);
+        const netOk = await resolveDirectTunnel();
+        if (!netOk && !navigator.onLine) {
+          showOfflineScreen();
+          return;
+        }
+        sendDevicePing();
+        connectSystemEvents();
+        if (isSystemStopped) return;
+        await Promise.allSettled([fetchChannels(false), fetchYPlay(false)]);
+        updateLaunchCounts();
+        return;
+      }
+
+      /* Default set: keep clean 1-second splash while resolving network & state */
+      const bootStart = Date.now();
+      const netOk = await resolveDirectTunnel();
+      if (!netOk) {
+        showOfflineScreen();
+        return;
+      }
       sendDevicePing();
       connectSystemEvents();
       if (isSystemStopped) return;
 
-      const defMode = getDefaultStartupMode();
       if (defMode === "live") {
         fetchYPlay(false);
-        await enterModeFromLaunch("live");
-      } else if (defMode === "yplay") {
-        fetchChannels(false);
-        await enterModeFromLaunch("yplay");
+        await fetchChannels(false);
       } else {
-        showLaunchScreen();
         fetchChannels(false);
-        fetchYPlay(false);
+        await fetchYPlay(false);
       }
+
+      const elapsed = Date.now() - bootStart;
+      if (elapsed < 950) {
+        await new Promise((r) => setTimeout(r, 950 - elapsed));
+      }
+      if (isSystemStopped || offlineOpen) return;
+      clearBootClasses();
+      await enterModeFromLaunch(defMode);
     })();
 
-    /* Lightweight Heartbeat & Adaptive Ingest Polling */
+    /* Zero-Overload Background Heartbeats & Instant /shutdown /resume Fallback */
     setInterval(() => {
-      if (document.visibilityState === "visible" || !video.paused) {
-        sendDevicePing();
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      if (lastDirectTunnelOk && DIRECT_STREAM_URL !== WORKER_URL) {
+        checkSystemStateFast();
+      } else if (!sseConnected) {
+        checkSystemStateFast();
       }
+    }, 2500);
+
+    setInterval(() => {
+      if (document.visibilityState === "visible" || !video.paused) sendDevicePing();
     }, 15000);
 
     setInterval(() => {
-      if (!isSystemStopped && document.visibilityState === "visible") fetchChannels(true);
+      if (!isSystemStopped && !offlineOpen && document.visibilityState === "visible") fetchChannels(true);
     }, 15000);
 
     setInterval(() => {
-      if (!isSystemStopped && !launchOpen && document.visibilityState === "visible") {
+      if (!isSystemStopped && !launchOpen && !offlineOpen && document.visibilityState === "visible") {
         const hasActiveIngest = yplayItems.some((x) => x.ingest_state === "storing");
         if (hasActiveIngest || ((drawerOpen || isPortraitDocked()) && drawerTab === "yplay")) {
           fetchYPlay(true);
@@ -5228,7 +5629,7 @@
     }, 4500);
 
     setInterval(() => {
-      if (!isSystemStopped && document.visibilityState === "visible") fetchYPlay(true);
+      if (!isSystemStopped && !offlineOpen && document.visibilityState === "visible") fetchYPlay(true);
     }, 16000);
   </script>
 </body>
