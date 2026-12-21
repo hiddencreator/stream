@@ -137,6 +137,7 @@ LAST_SYSTEM_UPDATE: float = time.time()
 LAST_CACHE_PRUNE: float = 0.0
 ACTIVE_STREAMS_COUNT: int = 0
 ACTIVE_ITEM_IDS: dict[str, int] = {}
+LAST_KNOWN_TUNNEL: str = ""
 
 
 def read_json(path: Path, default):
@@ -166,7 +167,7 @@ def is_valid_device_record(did: str, rec) -> bool:
     return float(rec.get("last_seen") or 0) > 0
 
 
-def item_requires_remux(title: str, audio_codec: str = "", audio_channels: int = 0) -> bool:
+def item_requires_remux(title: str, audio_codec: str = "") -> bool:
     low = str(title or "").lower()
     ac = str(audio_codec or "").lower()
     return bool(
@@ -323,18 +324,20 @@ async def notify_owner(text: str, reply_markup: Optional[InlineKeyboardMarkup] =
 
 
 def get_active_tunnel_url() -> str:
+    global LAST_KNOWN_TUNNEL
     for cmd in (
-        ["journalctl", "-u", "ystream-tunnel", "-n", "300", "--no-pager"],
-        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "300", "--no-pager"],
+        ["journalctl", "-u", "ystream-tunnel", "-n", "500", "--no-pager"],
+        ["sudo", "-n", "journalctl", "-u", "ystream-tunnel", "-n", "500", "--no-pager"],
     ):
         try:
             out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3)
             matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", out)
             if matches:
-                return matches[-1]
+                LAST_KNOWN_TUNNEL = matches[-1]
+                return LAST_KNOWN_TUNNEL
         except Exception:
             pass
-    return ""
+    return LAST_KNOWN_TUNNEL
 
 
 def get_sys_stats() -> dict:
@@ -1143,7 +1146,7 @@ def parse_ffprobe_data(data: dict, file_size: int = 0, title_hint: str = "") -> 
         dur = 0
     return {
         "audio_codec": first_codec, "audio_channels": first_channels,
-        "compat_audio": item_requires_remux(title_hint, first_codec, first_channels),
+        "compat_audio": item_requires_remux(title_hint, first_codec),
         "audio_tracks": audio_tracks, "default_audio_idx": default_audio_idx, "subtitles": subtitles,
         "width": w, "height": h, "duration": 0 if (file_size > 20 * 1024 * 1024 and dur < 30) else dur,
         "probed": True, "status": "working" if (w > 0 or audio_tracks) else "error",
@@ -2030,7 +2033,7 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (Old bufferless non-blocking startup)
+    # 1. Direct HTTP/HTTPS Link Byte-Range Proxy (Instant 206 + zero zombie connection hang on seek)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -2066,6 +2069,25 @@ async def yplay_stream(item_ref: str, request: Request):
             ACTIVE_ITEM_IDS[item_id] = ACTIVE_ITEM_IDS.get(item_id, 0) + 1
             pos = start_byte
             stop_ev = threading.Event()
+            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
+            loop = asyncio.get_running_loop()
+
+            def _drain_q():
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except Exception:
+                        break
+
+            def _cancel_cb():
+                stop_ev.set()
+                try:
+                    loop.call_soon_threadsafe(_drain_q)
+                    loop.call_soon_threadsafe(q.put_nowait, None)
+                except Exception:
+                    pass
+
+            active_stream_cancels.add(_cancel_cb)
             try:
                 while total_size > 0 and pos <= end_byte:
                     b_idx = pos // CHUNK_SIZE
@@ -2087,8 +2109,6 @@ async def yplay_stream(item_ref: str, request: Request):
                 if pos > 0 or end_byte >= 0:
                     req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
 
-                q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=16)
-                loop = asyncio.get_running_loop()
                 expired_flag = {"expired": False}
 
                 def _pump():
@@ -2112,7 +2132,7 @@ async def yplay_stream(item_ref: str, request: Request):
                         pass
                     finally:
                         try:
-                            asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=5)
+                            asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=2)
                         except Exception:
                             pass
 
@@ -2120,7 +2140,7 @@ async def yplay_stream(item_ref: str, request: Request):
                 blk_idx, blk_buf = pos // CHUNK_SIZE, (bytearray() if (pos % CHUNK_SIZE) == 0 else None)
 
                 while True:
-                    if SYSTEM_STOPPED or await request.is_disconnected():
+                    if SYSTEM_STOPPED or stop_ev.is_set() or await request.is_disconnected():
                         break
                     blk = await q.get()
                     if blk is None:
@@ -2137,6 +2157,8 @@ async def yplay_stream(item_ref: str, request: Request):
                     asyncio.create_task(kickout_expired_yplay_item(item_id, notify=True))
             finally:
                 stop_ev.set()
+                active_stream_cancels.discard(_cancel_cb)
+                _drain_q()
                 ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
                 cnt = ACTIVE_ITEM_IDS.get(item_id, 1) - 1
                 if cnt <= 0: ACTIVE_ITEM_IDS.pop(item_id, None)
