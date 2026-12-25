@@ -1,7 +1,8 @@
 import asyncio
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import html
+import inspect
 import json
 import os
 import re
@@ -62,32 +63,31 @@ STATE_FILE = DATA_DIR / "system_state.json"
 SESSION_FILE = DATA_DIR / "ystream_bot"
 
 
-def detect_mem_profile() -> tuple[int, int]:
-    """Return (ram_cache_blocks_1mb, stream_readahead_bytes) sized safely for VM RAM."""
+def detect_mem_cache_blocks() -> int:
+    """Restore generous hot RAM LRU cache sized safely from VM RAM."""
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemTotal:"):
                 total_mb = int(line.split()[1]) // 1024
                 if total_mb >= 3500:
-                    return 160, 16 * 1024 * 1024
+                    return 192
                 if total_mb >= 1800:
-                    return 80, 12 * 1024 * 1024
-                return 36, 8 * 1024 * 1024
+                    return 96
+                return 64
     except Exception:
         pass
-    return 48, 10 * 1024 * 1024
+    return 64
 
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
-CHUNK_SIZE = 1024 * 1024
-HTTP_READ_SIZE = 131072
-HTTP_QUEUE_MAX = 32
-FFMPEG_READ_SIZE = 65536
-MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)
-MIN_FREE_DISK_BYTES = 400 * 1024 * 1024
-MAX_MEM_BLOCKS, STREAM_BUFFER_BYTES = detect_mem_profile()
-STARVE_THRESHOLD_BYTES = 2 * 1024 * 1024
-HEALTHY_THRESHOLD_BYTES = 4 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024          # 1 MiB block
+HTTP_READ_SIZE = 131072           # 128 KiB batch read
+HTTP_QUEUE_MAX = 32               # ~4 MiB HTTP proxy buffer
+FFMPEG_READ_SIZE = 65536          # 64 KiB pipe read
+MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB SSD cache cap
+MIN_FREE_DISK_BYTES = 400 * 1024 * 1024          # Keep >= 400 MB free on disk
+MAX_MEM_BLOCKS = detect_mem_cache_blocks()
+MAX_CONCURRENT_TRANSMISSIONS = 6
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024
 MAX_EXT_SUB_BYTES = 15 * 1024 * 1024
 MAX_CONCURRENT_PLAY_PROCS = 3
@@ -97,7 +97,6 @@ CACHE_PRUNE_COOLDOWN = 60.0
 START_TIME = time.time()
 
 NATIVE_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac"}
-MP4_COPY_AUDIO_CODECS = {"aac", "mp3"}
 REMUX_NEEDED_EXTS = (".mkv", ".avi", ".ts", ".m2ts", ".flv", ".wmv")
 SURROUND_HINT_RE = re.compile(r"\b(ac3|dd5\.1|ddp|eac3|dts|truehd|atmos)\b", re.IGNORECASE)
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts")
@@ -146,13 +145,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-tg_client = Client(
-    name=str(SESSION_FILE),
-    api_id=API_ID,
-    api_hash=API_HASH,
-    bot_token=BOT_TOKEN,
-    workdir=str(DATA_DIR),
-)
+_client_kwargs = {
+    "name": str(SESSION_FILE),
+    "api_id": API_ID,
+    "api_hash": API_HASH,
+    "bot_token": BOT_TOKEN,
+    "workdir": str(DATA_DIR),
+    "workers": 8,
+}
+if "max_concurrent_transmissions" in inspect.signature(Client.__init__).parameters:
+    _client_kwargs["max_concurrent_transmissions"] = MAX_CONCURRENT_TRANSMISSIONS
+tg_client = Client(**_client_kwargs)
 
 _JSON_LOCK = threading.Lock()
 _DISK_WRITE_POOL = ThreadPoolExecutor(max_workers=1)
@@ -163,7 +166,6 @@ ingest_sem = asyncio.Semaphore(1)
 msg_refresh_lock = asyncio.Lock()
 msg_cache: dict[str, Message] = {}
 MEM_BLOCK_CACHE: OrderedDict[tuple[str, int], bytes] = OrderedDict()
-ACTIVE_TG_PRODUCERS: dict[str, dict] = {}
 prewarm_tasks: dict[str, asyncio.Task] = {}
 ingest_jobs: dict[str, dict] = {}
 state_subscribers: set[asyncio.Queue] = set()
@@ -178,9 +180,9 @@ ACTIVE_ITEM_IDS: dict[str, int] = {}
 LAST_KNOWN_TUNNEL: str = ""
 LAST_DIAG: dict = {
     "tgcrypto": TGCRYPTO_OK,
+    "max_concurrent_transmissions": _client_kwargs.get("max_concurrent_transmissions", 1),
     "item_id": "",
     "avg_mbps": 0.0,
-    "max_wait_ms": 0,
     "last_error": "",
     "updated_at": 0,
 }
@@ -477,7 +479,7 @@ def build_ingest_table_html(title: str, size_bytes: int, stage: str, pct: int, n
 
 
 # =============================================================================
-# MP4 FASTSTART CHECK (Fixes moov-at-end stalling on Direct Link -> Telegram)
+# MP4 FASTSTART CHECK
 # =============================================================================
 def mp4_needs_faststart(path: Path) -> bool:
     try:
@@ -1081,7 +1083,7 @@ async def mark_channel_status(num: int, new_status: str, notify: bool = True, fr
 
 
 # =============================================================================
-# /YPlay — FAIR MULTI-DEVICE STREAMING ENGINE, ZERO-COPY CACHE & LOW-DISK GUARD
+# /YPlay — DIRECT CONTINUOUS TELEGRAM ENGINE + FULL SSD & RAM LRU CACHE
 # =============================================================================
 def get_library_items() -> list[dict]:
     items = read_json(LIBRARY_FILE, [])
@@ -1414,7 +1416,6 @@ async def zero_idle_recovery_loop():
     while True:
         await asyncio.sleep(30)
         try:
-            # Skip background ffprobe/network checks during active playback to prevent 1s CPU/IO spikes
             if SYSTEM_STOPPED or ACTIVE_STREAMS_COUNT > 0 or count_online_devices() == 0:
                 continue
             await live_check_channels(manual_refresh=False)
@@ -1568,42 +1569,38 @@ async def get_tg_message(item: dict, force_refresh: bool = False, failed_msg: Op
         return msg
 
 
-async def cache_span(item: dict, start_block: int, count: int, total_size: int, persist: bool = True):
+async def cache_span(item: dict, start_block: int, count: int, total_size: int):
     if count <= 0 or total_size <= 0 or item.get("source_type", "telegram") != "telegram":
         return
     item_id = item["id"]
     total_blocks = (total_size + CHUNK_SIZE - 1) // CHUNK_SIZE
-    end_blk = min(total_blocks, start_block + count)
-    if all(block_path(item_id, b).exists() for b in range(max(0, start_block), end_blk)):
+    start_b = max(0, start_block)
+    end_blk = min(total_blocks, start_b + count)
+    if all(block_path(item_id, b).exists() for b in range(start_b, end_blk)):
         return
-    stream_it = None
-    try:
-        msg = await get_tg_message(item)
-        stream_it = tg_client.stream_media(msg, offset=max(0, start_block))
-        blk_idx = max(0, start_block)
-        blk_acc = bytearray()
-        async for chunk in stream_it:
-            if ACTIVE_STREAMS_COUNT > 0 or SYSTEM_STOPPED:
-                break
-            if not chunk:
-                continue
-            if not blk_acc and len(chunk) == CHUNK_SIZE:
-                put_cached_block(item_id, blk_idx, chunk, write_disk=persist)
+    msg = await get_tg_message(item)
+    blk_idx = start_b
+    blk_acc = bytearray()
+    async for chunk in tg_client.stream_media(msg, offset=start_b):
+        if ACTIVE_STREAMS_COUNT > 0 or SYSTEM_STOPPED:
+            break
+        if not chunk:
+            continue
+        if not blk_acc and len(chunk) == CHUNK_SIZE:
+            put_cached_block(item_id, blk_idx, chunk, write_disk=True)
+            blk_idx += 1
+        else:
+            blk_acc.extend(chunk)
+            while len(blk_acc) >= CHUNK_SIZE and blk_idx < end_blk:
+                put_cached_block(item_id, blk_idx, bytes(blk_acc[:CHUNK_SIZE]), write_disk=True)
+                del blk_acc[:CHUNK_SIZE]
                 blk_idx += 1
-            else:
-                blk_acc.extend(chunk)
-                while len(blk_acc) >= CHUNK_SIZE and blk_idx < end_blk:
-                    put_cached_block(item_id, blk_idx, bytes(blk_acc[:CHUNK_SIZE]), write_disk=persist)
-                    del blk_acc[:CHUNK_SIZE]
-                    blk_idx += 1
-            if blk_idx >= end_blk:
-                break
-        if blk_acc and blk_idx < end_blk and not SYSTEM_STOPPED:
-            put_cached_block(item_id, blk_idx, bytes(blk_acc), write_disk=persist)
-    finally:
-        if stream_it is not None:
-            try: await stream_it.aclose()
-            except Exception: pass
+        if blk_idx >= end_blk:
+            break
+    if blk_acc and blk_idx == total_blocks - 1 and not SYSTEM_STOPPED:
+        expected_tail = total_size - blk_idx * CHUNK_SIZE
+        if len(blk_acc) == expected_tail:
+            put_cached_block(item_id, blk_idx, bytes(blk_acc), write_disk=True)
 
 
 async def prewarm_head_tail(item: dict):
@@ -1622,13 +1619,13 @@ async def prewarm_head_tail(item: dict):
             total_blocks = (total_size + CHUNK_SIZE - 1) // CHUNK_SIZE
             head_count = min(2, total_blocks)
             if not all(block_path(item_id, b).exists() for b in range(head_count)):
-                await cache_span(item, 0, head_count, total_size, persist=True)
+                await cache_span(item, 0, head_count, total_size)
             if ACTIVE_STREAMS_COUNT > 0:
                 return
             if total_blocks > 3:
                 tail_start = max(head_count, total_blocks - 2)
                 if not all(block_path(item_id, b).exists() for b in range(tail_start, total_blocks)):
-                    await cache_span(item, tail_start, total_blocks - tail_start, total_size, persist=True)
+                    await cache_span(item, tail_start, total_blocks - tail_start, total_size)
             if ACTIVE_STREAMS_COUNT > 0:
                 return
             probe_res = await asyncio.to_thread(probe_media_sync, item_id, total_size, item.get("title", ""))
@@ -1658,7 +1655,7 @@ async def prewarm_resume_blocks(item: dict, resume_sec: int):
         async with prewarm_sem:
             if ACTIVE_STREAMS_COUNT > 0:
                 return
-            await cache_span(item, start_blk, 3, total_size, persist=True)
+            await cache_span(item, start_blk, 3, total_size)
     except asyncio.CancelledError:
         pass
     except Exception as exc:
@@ -1925,7 +1922,7 @@ async def build_status_html() -> str:
     tunnel = await asyncio.to_thread(get_active_tunnel_url)
     monitor_status = "Suspended (Shutdown)" if SYSTEM_STOPPED else ("Paused (Streaming)" if ACTIVE_STREAMS_COUNT > 0 else (f"Active ({ch_monitored} offline)" if ch_monitored > 0 else "Idle (Zero-Load)"))
     tc_label = "OK (C-fast)" if TGCRYPTO_OK else "MISSING (slow Python!)"
-    buf_mb = STREAM_BUFFER_BYTES // (1024 * 1024)
+    conc_tx = LAST_DIAG.get("max_concurrent_transmissions", 1)
     sections = [
         "<b>📊 YStream Complete System Status</b>", f"Updated: <code>{fmt_clock_now()}</code>\n",
         "<b>A. Device Statistics</b>",
@@ -1949,11 +1946,11 @@ async def build_status_html() -> str:
         "<pre>" + html.escape("\n".join([
             f"Telegram Bot          : {'Connected' if tg_client.is_connected else 'Offline'}",
             f"TgCrypto              : {tc_label}",
+            f"Max Concurrent TG     : {conc_tx}",
             f"Server Status         : {'SYSTEM SHUTDOWN' if SYSTEM_STOPPED else 'ACTIVE'}",
             f"Background Monitor    : {monitor_status}",
-            f"RAM Cache / Buffer    : {MAX_MEM_BLOCKS} MiB | {buf_mb} MiB read-ahead",
-            f"Active TG Producers   : {len(ACTIVE_TG_PRODUCERS)}",
-            f"Last TG Throughput    : {LAST_DIAG.get('avg_mbps', 0.0)} Mbps | Max wait: {LAST_DIAG.get('max_wait_ms', 0)} ms",
+            f"RAM Cache Cap         : {MAX_MEM_BLOCKS} MiB (SSD: 1.5 GB)",
+            f"Last TG Throughput    : {LAST_DIAG.get('avg_mbps', 0.0)} Mbps",
             f"Cache / RAM / Disk    : {fmt_bytes(blk_bytes)} | {sys_info['mem_used_mb']}/{sys_info['mem_total_mb']}MB | {sys_info['disk_used_gb']:.1f}/{sys_info['disk_total_gb']:.1f}GB",
             f"Server Uptime         : {fmt_uptime(time.time() - START_TIME)}",
         ])) + "</pre>",
@@ -2314,7 +2311,7 @@ async def on_callback(_, cq: CallbackQuery):
 async def startup():
     await asyncio.to_thread(cleanup_orphan_tmps_sync)
     await tg_client.start()
-    print(f"[YStream] tgcrypto={TGCRYPTO_OK} ram_cache={MAX_MEM_BLOCKS}MiB stream_buf={STREAM_BUFFER_BYTES // (1024 * 1024)}MiB")
+    print(f"[YStream] tgcrypto={TGCRYPTO_OK} max_concurrent_tx={LAST_DIAG['max_concurrent_transmissions']} ram_cache={MAX_MEM_BLOCKS}MiB")
     try:
         await tg_client.set_bot_commands([
             BotCommand("start", "Confirm bot status & menu"), BotCommand("ystream", "Manage Live TV channels"),
@@ -2357,10 +2354,9 @@ async def api_diag():
     blk_count, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     return {
         "tgcrypto": TGCRYPTO_OK,
+        "max_concurrent_transmissions": LAST_DIAG.get("max_concurrent_transmissions", 1),
         "ram_cache_mb": MAX_MEM_BLOCKS,
-        "stream_buffer_mb": STREAM_BUFFER_BYTES // (1024 * 1024),
         "active_streams": ACTIVE_STREAMS_COUNT,
-        "active_tg_producers": len(ACTIVE_TG_PRODUCERS),
         "active_play_procs": len(active_play_procs),
         "disk_free_low": DISK_FREE_LOW,
         "cache_blocks": blk_count,
@@ -2540,7 +2536,7 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Proxy (4 MiB queue + fast 150ms disconnect release)
+    # 1. Direct HTTP/HTTPS Proxy (4 MiB queue + fast disconnect release)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -2678,7 +2674,7 @@ async def yplay_stream(item_ref: str, request: Request):
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 2. Telegram Media Stream — Fair Multi-Device Priority Scheduler + Zero-Copy RAM LRU
+    # 2. Telegram Media Stream — Clean Direct Continuous Loop + Full SSD & Zero-Copy RAM Cache
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
@@ -2707,150 +2703,21 @@ async def yplay_stream(item_ref: str, request: Request):
         return Response(status_code=status_code, headers=headers)
 
     total_blocks = (total_size + CHUNK_SIZE - 1) // CHUNK_SIZE
-    req_len = end_byte - start_byte + 1
-    buf_cap = min(STREAM_BUFFER_BYTES, max(2 * CHUNK_SIZE, req_len))
 
-    async def continuous_tg_gen():
+    async def continuous_gen():
         global ACTIVE_STREAMS_COUNT
         ACTIVE_STREAMS_COUNT += 1
         ACTIVE_ITEM_IDS[item_id] = ACTIVE_ITEM_IDS.get(item_id, 0) + 1
-        prod_id = uuid.uuid4().hex[:8]
         pos, retries = start_byte, 0
-        stop_ev = threading.Event()
-        buf: deque[tuple[int, bytes]] = deque()
-        buf_bytes = 0
-        eof_flag = False
-        prod_err: list[str] = []
-        not_empty = asyncio.Event()
-        not_full = asyncio.Event()
-        not_full.set()
-        producer_task: Optional[asyncio.Task] = None
-
-        prod_state = {
-            "item_id": item_id,
-            "buf_bytes": 0,
-            "first_byte_sent": False,
-            "eof": False,
-            "updated_at": time.monotonic(),
-        }
-        ACTIVE_TG_PRODUCERS[prod_id] = prod_state
-
         bytes_pulled = 0
         t_start = time.monotonic()
-        max_wait_ms = 0
-        first_byte_sent = False
+        last_msg: Optional[Message] = None
         LAST_DIAG["item_id"] = item_id
         LAST_DIAG["tgcrypto"] = TGCRYPTO_OK
-
-        async def _producer(start_blk: int, force_ref: bool):
-            nonlocal buf_bytes, eof_flag, bytes_pulled
-            cursor = start_blk * CHUNK_SIZE
-            blk_idx = start_blk
-            blk_acc = bytearray()
-            stream_it = None
-            try:
-                refresh_msg = await get_tg_message(item, force_refresh=force_ref)
-                stream_it = tg_client.stream_media(refresh_msg, offset=start_blk)
-                while not stop_ev.is_set() and not SYSTEM_STOPPED and cursor <= end_byte:
-                    while buf_bytes >= buf_cap and not stop_ev.is_set() and not SYSTEM_STOPPED:
-                        not_full.clear()
-                        try:
-                            await asyncio.wait_for(not_full.wait(), timeout=0.5)
-                        except asyncio.TimeoutError:
-                            pass
-                    if stop_ev.is_set() or SYSTEM_STOPPED:
-                        break
-
-                    # Fair multi-device priority: healthy stream (>= 4 MiB) briefly yields to a starving device (< 2 MiB)
-                    if len(ACTIVE_TG_PRODUCERS) >= 2 and buf_bytes >= HEALTHY_THRESHOLD_BYTES:
-                        yield_rounds = 0
-                        while yield_rounds < 5 and not stop_ev.is_set() and not SYSTEM_STOPPED:
-                            now_p = time.monotonic()
-                            other_starving = any(
-                                pid != prod_id
-                                and not st.get("eof")
-                                and (now_p - float(st.get("updated_at") or 0.0)) < 3.0
-                                and (not st.get("first_byte_sent") or int(st.get("buf_bytes") or 0) < STARVE_THRESHOLD_BYTES)
-                                for pid, st in list(ACTIVE_TG_PRODUCERS.items())
-                            )
-                            if not other_starving:
-                                break
-                            yield_rounds += 1
-                            await asyncio.sleep(0.08)
-
-                    if stop_ev.is_set() or SYSTEM_STOPPED:
-                        break
-
-                    prod_state["buf_bytes"] = buf_bytes
-                    prod_state["updated_at"] = time.monotonic()
-                    try:
-                        chunk = await asyncio.wait_for(stream_it.__anext__(), timeout=15.0)
-                    except StopAsyncIteration:
-                        break
-                    if not chunk:
-                        continue
-                    bytes_pulled += len(chunk)
-                    buf.append((cursor, chunk))
-                    buf_bytes += len(chunk)
-                    prod_state["buf_bytes"] = buf_bytes
-                    prod_state["updated_at"] = time.monotonic()
-                    not_empty.set()
-                    cursor += len(chunk)
-
-                    # Zero-copy fast path for exact 1 MiB Telegram chunks; persist only head/tail blocks to SSD
-                    if not blk_acc and len(chunk) == CHUNK_SIZE:
-                        persist = (blk_idx < 3) or (blk_idx >= total_blocks - 2)
-                        put_cached_block(item_id, blk_idx, chunk, write_disk=persist)
-                        blk_idx += 1
-                    else:
-                        blk_acc.extend(chunk)
-                        while len(blk_acc) >= CHUNK_SIZE:
-                            persist = (blk_idx < 3) or (blk_idx >= total_blocks - 2)
-                            put_cached_block(item_id, blk_idx, bytes(blk_acc[:CHUNK_SIZE]), write_disk=persist)
-                            del blk_acc[:CHUNK_SIZE]
-                            blk_idx += 1
-
-                if blk_acc and not stop_ev.is_set():
-                    persist = (blk_idx < 3) or (blk_idx >= total_blocks - 2)
-                    put_cached_block(item_id, blk_idx, bytes(blk_acc), write_disk=persist)
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                prod_err.append(str(exc))
-                LAST_DIAG["last_error"] = str(exc)[:180]
-                LAST_DIAG["updated_at"] = int(time.time())
-                print(f"[TG continuous {item_id}@{cursor}] {exc}")
-            finally:
-                eof_flag = True
-                prod_state["eof"] = True
-                not_empty.set()
-                if stream_it is not None:
-                    try: await stream_it.aclose()
-                    except Exception: pass
-
-        async def _stop_producer():
-            nonlocal producer_task
-            if producer_task is None:
-                return
-            stop_ev.set()
-            prod_state["eof"] = True
-            not_full.set()
-            not_empty.set()
-            task = producer_task
-            producer_task = None
-            if not task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=0.6)
-                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                    task.cancel()
-                    try: await task
-                    except (asyncio.CancelledError, Exception): pass
-
         try:
             while pos <= end_byte:
                 if SYSTEM_STOPPED or await request.is_disconnected():
                     break
-
                 b_idx = pos // CHUNK_SIZE
                 expected_len = min(CHUNK_SIZE, total_size - b_idx * CHUNK_SIZE)
                 cached_raw = await get_cached_block(item_id, b_idx, expected_len)
@@ -2858,91 +2725,61 @@ async def yplay_stream(item_ref: str, request: Request):
                     b_off = pos % CHUNK_SIZE
                     if b_off < len(cached_raw):
                         take = min(len(cached_raw) - b_off, end_byte - pos + 1)
-                        first_byte_sent = True
-                        prod_state["first_byte_sent"] = True
-                        prod_state["updated_at"] = time.monotonic()
                         yield cached_raw[b_off : b_off + take]
                         pos += take
                         retries = 0
                         continue
 
-                stop_ev.clear()
-                buf.clear()
-                buf_bytes = 0
-                eof_flag = False
-                prod_err.clear()
-                prod_state["buf_bytes"] = 0
-                prod_state["eof"] = False
-                prod_state["updated_at"] = time.monotonic()
-                not_empty.clear()
-                not_full.set()
-                producer_task = asyncio.create_task(_producer(b_idx, retries > 0))
-                last_disc = time.monotonic()
-                progressed = False
-                wait_started: Optional[float] = None
-
+                stream_block, cursor, buf, progressed = b_idx, b_idx * CHUNK_SIZE, bytearray(), False
                 try:
-                    while pos <= end_byte:
-                        if SYSTEM_STOPPED:
+                    refresh_msg = await get_tg_message(item, force_refresh=(retries > 0), failed_msg=last_msg)
+                    last_msg = refresh_msg
+                    async for chunk in tg_client.stream_media(refresh_msg, offset=b_idx):
+                        if SYSTEM_STOPPED or await request.is_disconnected():
                             return
-                        now_m = time.monotonic()
-                        if (now_m - last_disc) >= 0.15:
-                            last_disc = now_m
-                            if await request.is_disconnected():
-                                return
-
-                        if not buf:
-                            if eof_flag:
-                                break
-                            if first_byte_sent and wait_started is None:
-                                wait_started = time.monotonic()
-                            prod_state["buf_bytes"] = 0
-                            prod_state["updated_at"] = time.monotonic()
-                            not_empty.clear()
-                            if not buf and not eof_flag:
-                                try:
-                                    await asyncio.wait_for(not_empty.wait(), timeout=0.15)
-                                except asyncio.TimeoutError:
-                                    pass
+                        chunk_len = len(chunk)
+                        if chunk_len == 0:
                             continue
-
-                        if wait_started is not None:
-                            gap_ms = int((time.monotonic() - wait_started) * 1000)
-                            if gap_ms > max_wait_ms:
-                                max_wait_ms = gap_ms
-                            wait_started = None
-
-                        c_start, chunk = buf.popleft()
-                        buf_bytes = max(0, buf_bytes - len(chunk))
-                        prod_state["buf_bytes"] = buf_bytes
-                        if buf_bytes < buf_cap:
-                            not_full.set()
-
-                        c_end = c_start + len(chunk)
-                        if pos < c_end and pos <= end_byte:
-                            s_off = max(0, pos - c_start)
-                            e_off = min(len(chunk), end_byte - c_start + 1)
+                        bytes_pulled += chunk_len
+                        chunk_end = cursor + chunk_len
+                        if pos < chunk_end and pos <= end_byte:
+                            s_off = max(0, pos - cursor)
+                            e_off = min(chunk_len, end_byte - cursor + 1)
                             if e_off > s_off:
-                                first_byte_sent = True
-                                prod_state["first_byte_sent"] = True
-                                prod_state["updated_at"] = time.monotonic()
                                 yield chunk[s_off:e_off]
                                 pos += (e_off - s_off)
-                                progressed = True
-                                retries = 0
-                finally:
-                    await _stop_producer()
+                                progressed, retries = True, 0
+                        cursor = chunk_end
 
-                if pos > end_byte:
-                    return
+                        if not buf and chunk_len == CHUNK_SIZE:
+                            put_cached_block(item_id, stream_block, chunk, write_disk=True)
+                            stream_block += 1
+                        else:
+                            buf.extend(chunk)
+                            while len(buf) >= CHUNK_SIZE:
+                                put_cached_block(item_id, stream_block, bytes(buf[:CHUNK_SIZE]), write_disk=True)
+                                del buf[:CHUNK_SIZE]
+                                stream_block += 1
 
-                if prod_err:
+                        if pos > end_byte:
+                            if buf and stream_block == total_blocks - 1 and len(buf) == (total_size - stream_block * CHUNK_SIZE):
+                                put_cached_block(item_id, stream_block, bytes(buf), write_disk=True)
+                            return
+
+                        if not buf and (item_id, stream_block) in MEM_BLOCK_CACHE and pos >= stream_block * CHUNK_SIZE:
+                            break
+
+                    if buf and stream_block == total_blocks - 1 and len(buf) == (total_size - stream_block * CHUNK_SIZE):
+                        put_cached_block(item_id, stream_block, bytes(buf), write_disk=True)
+                except Exception as exc:
                     msg_cache.pop(item_id, None)
+                    LAST_DIAG["last_error"] = str(exc)[:180]
+                    LAST_DIAG["updated_at"] = int(time.time())
                     retries += 1
                     if retries > 5:
-                        print(f"[Stream abort {item_id} at {pos}] retries exhausted")
+                        print(f"[Stream abort {item_id} at {pos}] {exc}")
                         break
-                    await asyncio.sleep(min(1.5, 0.2 * retries))
+                    await asyncio.sleep(min(1.5, 0.25 * retries))
                     continue
 
                 if not progressed and pos <= end_byte:
@@ -2951,12 +2788,9 @@ async def yplay_stream(item_ref: str, request: Request):
                         break
                     await asyncio.sleep(0.25)
         finally:
-            ACTIVE_TG_PRODUCERS.pop(prod_id, None)
-            await _stop_producer()
             elapsed = max(0.05, time.monotonic() - t_start)
             if bytes_pulled > 0:
                 LAST_DIAG["avg_mbps"] = round((bytes_pulled * 8) / (elapsed * 1_000_000), 2)
-                LAST_DIAG["max_wait_ms"] = max_wait_ms
                 LAST_DIAG["updated_at"] = int(time.time())
             ACTIVE_STREAMS_COUNT = max(0, ACTIVE_STREAMS_COUNT - 1)
             cnt = ACTIVE_ITEM_IDS.get(item_id, 1) - 1
@@ -2965,7 +2799,7 @@ async def yplay_stream(item_ref: str, request: Request):
             if ACTIVE_STREAMS_COUNT == 0:
                 asyncio.create_task(asyncio.to_thread(prune_cache_sync, False))
 
-    return StreamingResponse(continuous_tg_gen(), status_code=status_code, headers=headers, media_type=mime)
+    return StreamingResponse(continuous_gen(), status_code=status_code, headers=headers, media_type=mime)
 
 
 @app.api_route("/api/yplay/play/{item_ref}", methods=["GET", "HEAD"])
@@ -2992,23 +2826,18 @@ async def yplay_play_stream(
     is_transcode = q_clean in ("720", "480", "360")
     dev_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:48] or f"anon_{uuid.uuid4().hex[:8]}"
 
-    tracks = item.get("audio_tracks") or []
-    sel_track = next((tr for tr in tracks if isinstance(tr, dict) and int(tr.get("index", -1)) == audio_idx), None)
-    sel_codec = str((sel_track or {}).get("codec") or (item.get("audio_codec") if audio_idx == 0 else "") or "").lower()
-    sel_channels = int((sel_track or {}).get("channels") or (item.get("audio_channels") if audio_idx == 0 else 0) or 0)
-    can_copy_audio = bool(not is_transcode and not safe_audio and sel_codec in MP4_COPY_AUDIO_CODECS and 0 < sel_channels <= 2)
-
+    # Restored proven low-latency FFmpeg pipeline (no -frag_duration / -min_frag_duration cutting)
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-probesize", "1500000", "-analyzeduration", "1500000",
-        "-fflags", "+genpts",
+        "-probesize", "2M", "-analyzeduration", "2000000",
+        "-fflags", "+nobuffer+genpts",
     ]
     if seek_sec > 0.1:
         if not is_transcode:
             cmd.append("-noaccurate_seek")
         cmd.extend(["-ss", f"{seek_sec:.2f}"])
     cmd.extend([
-        "-thread_queue_size", "1024",
+        "-thread_queue_size", "512",
         "-i", f"http://127.0.0.1:8000/api/yplay/stream/{item_id}",
         "-map", "0:v:0", "-map", f"0:a:{audio_idx}?",
     ])
@@ -3023,20 +2852,10 @@ async def yplay_play_stream(
     else:
         cmd.extend(["-c:v", "copy"])
 
-    if can_copy_audio:
-        cmd.extend(["-c:a", "copy"])
-        if str(item.get("title") or "").lower().endswith((".ts", ".m2ts")) and sel_codec == "aac":
-            cmd.extend(["-bsf:a", "aac_adtstoasc"])
-    else:
-        cmd.extend(["-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000"])
-
-    # Timed fragments (<= 2s) stop long GOP keyframe waits that cause periodic ~1s pauses
     cmd.extend([
+        "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-af", "aresample=async=1000",
         "-max_muxing_queue_size", "1024",
         "-avoid_negative_ts", "make_zero",
-        "-flush_packets", "1",
-        "-frag_duration", "2000000",
-        "-min_frag_duration", "500000",
         "-f", "mp4",
         "-movflags", "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets",
         "pipe:1",
