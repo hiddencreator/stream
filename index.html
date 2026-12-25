@@ -644,9 +644,9 @@
       filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.78));
     }
 
-    .seek-flash.show.right .sc-a { animation: seekChev 0.45s ease-in-out infinite; }
-    .seek-flash.show.right .sc-b { animation: seekChev 0.45s ease-in-out 0.14s infinite; }
+    .seek-flash.show.right .sc-a,
     .seek-flash.show.left .sc-a { animation: seekChev 0.45s ease-in-out infinite; }
+    .seek-flash.show.right .sc-b,
     .seek-flash.show.left .sc-b { animation: seekChev 0.45s ease-in-out 0.14s infinite; }
 
     @keyframes seekChev {
@@ -766,7 +766,7 @@
       flex-shrink: 0;
     }
 
-    /* Clean Shadowless High-Contrast Icon Buttons (Visible on bright/white scenes) */
+    /* Clean Shadowless High-Contrast Icon Buttons */
     .icon-btn {
       width: 44px;
       height: 44px;
@@ -803,7 +803,7 @@
       margin-top: 2px;
     }
 
-    /* Top-Right Circular Status Indicator (Storing XX% / Direct play) */
+    /* Top-Right Circular Status Indicator */
     .ingest-badge {
       position: relative;
       width: 72px;
@@ -985,7 +985,6 @@
       will-change: transform;
     }
 
-    /* Sleek Refined Pointer (Matches Older Red/White Look) */
     .yt-track-thumb {
       position: absolute;
       top: 50%;
@@ -1035,7 +1034,6 @@
 
     .ctrl-grp { display: flex; align-items: center; gap: 10px; }
 
-    /* Shadowless High-Contrast Control Buttons */
     .ctrl-btn {
       background: var(--ctrl-bg);
       color: #ffffff;
@@ -1054,7 +1052,6 @@
       transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out), transform 0.1s ease;
     }
 
-    /* Subtle Press Feedback */
     .icon-btn:active,
     .ctrl-btn:active,
     .err-btn:active,
@@ -1067,7 +1064,6 @@
       opacity: 0.88;
     }
 
-    /* Crisp Shadowless Focus Styles */
     .icon-btn:focus,
     .icon-btn:focus-visible,
     .icon-btn:hover,
@@ -1704,7 +1700,7 @@
     <div id="settingsBody" class="mob-sheet-body"></div>
   </div>
 
-  <!-- Small Top Popup for Live/Buffered Connection Loss (YouTube/Netflix Style) -->
+  <!-- Small Top Popup for Live/Buffered Connection Loss -->
   <div id="netPill" class="net-pill" role="status" aria-live="polite">
     <svg id="netPillIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
       <line x1="1" y1="1" x2="23" y2="23"></line>
@@ -1823,6 +1819,25 @@
   <script>
     const WORKER_URL = "https://ystream.hiddencreator-account.workers.dev";
     let DIRECT_STREAM_URL = WORKER_URL;
+    let preconnectedTunnelOrigin = "";
+
+    function ensureTunnelPreconnect(url) {
+      try {
+        if (!url || !url.startsWith("https://")) return;
+        const origin = new URL(url).origin;
+        if (origin === preconnectedTunnelOrigin || origin === new URL(WORKER_URL).origin) return;
+        preconnectedTunnelOrigin = origin;
+        const pre = document.createElement("link");
+        pre.rel = "preconnect";
+        pre.href = origin;
+        pre.crossOrigin = "anonymous";
+        document.head.appendChild(pre);
+        const dns = document.createElement("link");
+        dns.rel = "dns-prefetch";
+        dns.href = origin;
+        document.head.appendChild(dns);
+      } catch (_) {}
+    }
 
     const ICONS = {
       play: `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`,
@@ -2170,6 +2185,7 @@
     let vodSubKey = ""; // "" | "ext:<id>" | "emb:<index>"
     let transcodeMode = false;
     let forceAudioTranscode = false;
+    let forceSafeAudio = false;
     let baseOffset = 0;
     let lastSavedPosTime = 0;
     let lastServerSyncTime = 0;
@@ -2197,8 +2213,6 @@
 
     /* =========================================================================
        NETFLIX / YOUTUBE STYLE CONNECTION HANDLING
-       (Buffered playback keeps playing with small top popup; switches to full
-        offline screen the exact moment loading/buffering hits without internet)
     ========================================================================= */
     function getBufferedAheadSec() {
       try {
@@ -2428,6 +2442,7 @@
         const data = await res.json();
         if (data && typeof data.tunnel_url === "string" && data.tunnel_url.startsWith("https://")) {
           DIRECT_STREAM_URL = data.tunnel_url;
+          ensureTunnelPreconnect(DIRECT_STREAM_URL);
           lastDirectTunnelOk = true;
         }
         if (data && typeof data.stopped === "boolean") await applySystemStopped(data.stopped);
@@ -3372,7 +3387,11 @@
         const online = getOnlineChannels();
         if (online.length) playChannel(online[0], true, true);
         else { const ok = await probeInternetReachable(); if (!ok) showOfflineScreen(); else fetchChannels(true); }
-      } else if (activeYPlayIdx >= 0) { errorRetries = 0; loadYPlay(activeYPlayIdx, true, maxConfirmedPos > 5 ? maxConfirmedPos : null); }
+      } else if (activeYPlayIdx >= 0) {
+        errorRetries = 0;
+        forceSafeAudio = false;
+        loadYPlay(activeYPlayIdx, true, maxConfirmedPos > 5 ? maxConfirmedPos : null);
+      }
       else openDrawer("yplay");
     }
 
@@ -3865,11 +3884,12 @@
             scrubState = "idle";
             scrubRafId = 0;
             clearTimeout(scrubAutoCommitTimer);
+            /* Snappy 380ms auto-commit once scrub glide stops */
             scrubAutoCommitTimer = setTimeout(() => {
               if (isScrubbing && scrubState === "idle" && scrubDirty) {
                 exitScrubMode(true);
               }
-            }, 600);
+            }, 380);
             return;
           }
         }
@@ -4064,7 +4084,6 @@
       const dur = getEffectiveDuration();
       const clamped = Math.max(0, dur > 1 ? Math.min(dur - 1, targetSec) : targetSec);
 
-      /* Offline check: allow buffered local seeks; show full error if target needs network */
       if ((!navigator.onLine || isNetOffline) && (transcodeMode || !isTimeBuffered(clamped))) {
         showOfflineScreen();
         return;
@@ -4109,7 +4128,7 @@
     });
 
     /* =========================================================================
-       INSTANT EXTERNAL (.SRT->.VTT) & FIXED EMBEDDED SUBTITLES
+       INSTANT EXTERNAL (.SRT->.VTT) & EMBEDDED SUBTITLES
     ========================================================================= */
     function parseVttTime(s) {
       const p = s.trim().split(":");
@@ -4134,7 +4153,6 @@
       if (!rawCues.length) return [];
       let shift = 0;
       if (!isExternal && offsetSec > 30) {
-        /* Avoid double-offset bug when FFmpeg emits absolute timestamps */
         shift = rawCues[0].start >= (offsetSec - 25) ? 0 : offsetSec;
       }
       return shift > 0 ? rawCues.map((c) => ({ start: c.start + shift, end: c.end + shift, text: c.text })) : rawCues;
@@ -4240,7 +4258,9 @@
         const data = await res.json();
         if (data && typeof data.stopped === "boolean") await applySystemStopped(data.stopped);
         if (data && typeof data.tunnel_url === "string" && data.tunnel_url.startsWith("https://")) {
-          DIRECT_STREAM_URL = data.tunnel_url; lastDirectTunnelOk = true;
+          DIRECT_STREAM_URL = data.tunnel_url;
+          ensureTunnelPreconnect(DIRECT_STREAM_URL);
+          lastDirectTunnelOk = true;
         }
         isNetOffline = false;
         return true;
@@ -4338,7 +4358,7 @@
 
       if (resetErrorFlag) channelErrorReported = false;
       activeChannelNum = Number(ch.num); activeChannelStreamSig = `${ch.url}|${ch.kid || ""}|${ch.key || ""}`;
-      activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = ""; forceAudioTranscode = false;
+      activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = ""; forceAudioTranscode = false; forceSafeAudio = false;
       vodSubKey = ""; subCues = []; subLoadedKey = ""; subFetchStart = -1;
       dishNum.textContent = fmtChNum(ch.num); dishName.textContent = ch.name;
       pendingResumeTime = 0; maxConfirmedPos = 0; explicitSeekTarget = -1; seekLockUntil = 0;
@@ -4391,9 +4411,11 @@
     }
 
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
-      const encId = encodeURIComponent(itemId), devQs = `device_id=${encodeURIComponent(DEVICE_ID)}`;
+      const encId = encodeURIComponent(itemId);
+      const devQs = `device_id=${encodeURIComponent(DEVICE_ID)}`;
+      const safeQs = forceSafeAudio ? "&safe_audio=1" : "";
       return needsTranscode
-        ? `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}&${devQs}`
+        ? `${DIRECT_STREAM_URL}/api/yplay/play/${encId}?t=${offsetSec}&q=${vodQuality}&a=${vodAudioIdx}${safeQs}&${devQs}`
         : `${DIRECT_STREAM_URL}/api/yplay/stream/${encId}?${devQs}`;
     }
 
@@ -4401,11 +4423,14 @@
       if (isSystemStopped || launchOpen || offlineOpen) return;
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       const item = yplayItems.find((x) => String(x.id) === String(activeYPlayId)); if (!item) return;
-      if (silentAudioFallback) forceAudioTranscode = true;
+      if (silentAudioFallback) {
+        if (transcodeMode) forceSafeAudio = true;
+        else forceAudioTranscode = true;
+      }
       playSessionId++;
       video.muted = true;
       const clamped = Math.max(0, Math.floor(targetSec));
-      transcodeMode = forceAudioTranscode || Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
+      transcodeMode = forceAudioTranscode || forceSafeAudio || Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
       if (isExplicit) {
         maxConfirmedPos = clamped;
         explicitSeekTarget = clamped;
@@ -4431,7 +4456,8 @@
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       activeChannelNum = 0; activeChannelStreamSig = ""; activeYPlayId = String(item.id); activeYPlayIdx = idx;
-      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; vodQuality = "orig"; forceAudioTranscode = false;
+      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; vodQuality = "orig";
+      forceAudioTranscode = false; forceSafeAudio = false;
       vodSubKey = ""; subCues = []; subLoadedKey = ""; subFetchStart = -1; subRetries = 0; subOverlay.classList.remove("show");
       exitScrubMode(false); applyAspectMode(0, false); lastHudFocusEl = menuBtn;
 
@@ -4453,7 +4479,6 @@
       video.load(); video.playbackRate = currentSpeed; if (autoPlay) safePlayVideo();
     }
 
-    /* Blocked strictly while buffering so OK / Space cannot accidentally pause a loading stream */
     function toggleVodPlay() {
       if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen) return;
       if (isPlayerBuffering()) return;
@@ -4533,7 +4558,6 @@
     });
     video.addEventListener("waiting", () => {
       if (video.paused || isZapping || isSystemStopped || launchOpen || offlineOpen || isScrubbing) return;
-      /* Transition from small top popup -> full offline screen the exact second loading hits offline */
       if ((!navigator.onLine || isNetOffline) && getBufferedAheadSec() <= 0.8) {
         showOfflineScreen();
         return;
@@ -4546,6 +4570,8 @@
         showOfflineScreen();
         return;
       }
+      /* Ignore browser false-positive stalled events while buffer still holds > 1.5s */
+      if (getBufferedAheadSec() > 1.5 || video.readyState >= 3) return;
       showLoading(false);
     });
     video.addEventListener("canplay", () => { if (!video.paused && !isSystemStopped && !launchOpen && !offlineOpen) hideLoading(); });
@@ -4573,6 +4599,12 @@
           if (data && data.expired) { await handleExpiredDirectLink(curItem.id, curItem.title); return; }
         } catch (_) {}
       }
+      if (transcodeMode && !forceSafeAudio && vodQuality === "orig" && errorRetries === 0) {
+        /* Fallback from zero-CPU audio stream copy (-c:a copy) to safe AAC transcode */
+        errorRetries += 1;
+        restartYPlayAt(getDisplayTimeNow(), false, true);
+        return;
+      }
       if (errorRetries < 3) {
         errorRetries += 1;
         const ok = await resolveDirectTunnel();
@@ -4585,11 +4617,18 @@
     video.addEventListener("timeupdate", () => {
       if (isLive || isSystemStopped || launchOpen || offlineOpen) return;
       const rawCur = getEffectiveTime(), dur = getEffectiveDuration();
-      if (!transcodeMode && !audioAutoChecked && !video.muted && (video.currentTime || 0) > 2.2) {
+      const curItem = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
+      const hasAudio = !curItem || !Array.isArray(curItem.audio_tracks) || curItem.audio_tracks.length > 0;
+      if (hasAudio && !audioAutoChecked && !video.muted && (video.currentTime || 0) > 2.2) {
         audioAutoChecked = true;
         if (typeof video.webkitAudioDecodedByteCount === "number" && video.webkitAudioDecodedByteCount === 0) {
-          restartYPlayAt(maxConfirmedPos || rawCur, false, true);
-          return;
+          if (!transcodeMode) {
+            restartYPlayAt(maxConfirmedPos || rawCur, false, true);
+            return;
+          } else if (!forceSafeAudio && vodQuality === "orig") {
+            restartYPlayAt(maxConfirmedPos || rawCur, false, true);
+            return;
+          }
         }
       }
       if (explicitSeekTarget >= 0) {
@@ -4758,8 +4797,6 @@
 
       if (!activeYPlayId) { if (ok || dir) { e.preventDefault(); openDrawer("yplay"); } return; }
 
-      /* YPlay Fullscreen: Double-Tap Left/Right skips ±10s WITHOUT opening progress bar;
-         Hold Left/Right >= 300ms (or repeat) opens fast-accelerating smooth progress bar! */
       if (!isHudVisible()) {
         if (dir === "LEFT" || dir === "RIGHT") {
           e.preventDefault();
@@ -5028,7 +5065,7 @@
       await enterModeFromLaunch(defMode);
     })();
 
-    /* Lightweight Heartbeats & Silent Reconnect Check */
+    /* Lightweight Heartbeats & Throttled Polling */
     setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (!navigator.onLine) {
@@ -5045,7 +5082,10 @@
     setInterval(() => { if (navigator.onLine && !isSystemStopped && !offlineOpen && !sseConnected && document.visibilityState === "visible") fetchChannels(true); }, 25000);
     setInterval(() => {
       if (navigator.onLine && !isSystemStopped && !launchOpen && !offlineOpen && document.visibilityState === "visible") {
-        if (yplayItems.some((x) => x.ingest_state === "storing") || ((drawerOpen || isPortraitDocked()) && drawerTab === "yplay")) fetchYPlay(true);
+        const hasIngest = yplayItems.some((x) => x.ingest_state === "storing");
+        const drawerBrowsingYPlay = drawerOpen && drawerTab === "yplay";
+        const portraitIdleYPlay = isPortraitDocked() && drawerTab === "yplay" && (isLive || !activeYPlayId || video.paused);
+        if (hasIngest || drawerBrowsingYPlay || portraitIdleYPlay) fetchYPlay(true);
       }
     }, 4500);
     setInterval(() => { if (navigator.onLine && !isSystemStopped && !offlineOpen && !sseConnected && document.visibilityState === "visible") fetchYPlay(true); }, 30000);
