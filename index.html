@@ -97,7 +97,10 @@
 
     .stage {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       width: 100%;
       height: 100%;
       background: #000;
@@ -107,7 +110,10 @@
 
     .video-clip {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       width: 100%;
       height: 100%;
       display: block;
@@ -117,7 +123,10 @@
 
     video {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       width: 100% !important;
       height: 100% !important;
       max-width: none !important;
@@ -139,7 +148,10 @@
 
     .boot-splash {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 115;
       background: #05070c;
       display: flex;
@@ -170,7 +182,10 @@
 
     .idle-stage-msg {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 14;
       background: #05070c;
       display: none;
@@ -226,13 +241,20 @@
 
     .launch-screen {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 120;
       background: radial-gradient(ellipse at 50% 0%, #161d2b 0%, #090c13 56%, #030407 100%);
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+      padding: 28px 24px;
+      padding-top: max(24px, env(safe-area-inset-top));
+      padding-right: max(24px, env(safe-area-inset-right));
+      padding-bottom: max(24px, env(safe-area-inset-bottom));
+      padding-left: max(24px, env(safe-area-inset-left));
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s var(--ease-out);
@@ -265,6 +287,7 @@
     }
 
     .launch-heading {
+      font-size: 1.28rem;
       font-size: clamp(1.14rem, 2vw, 1.42rem);
       font-weight: 700;
       letter-spacing: -0.3px;
@@ -331,6 +354,7 @@
     }
 
     .launch-name {
+      font-size: 1.08rem;
       font-size: clamp(1rem, 1.55vw, 1.18rem);
       font-weight: 700;
       letter-spacing: -0.15px;
@@ -364,7 +388,10 @@
 
     .gate-screen {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 9999;
       background: #000;
       display: flex;
@@ -548,6 +575,7 @@
       display: inline-block;
       background: rgba(0, 0, 0, 0.78);
       color: #fff;
+      font-size: 1.08rem;
       font-size: clamp(0.92rem, 2.25vw, 1.32rem);
       font-weight: 600;
       line-height: 1.38;
@@ -611,7 +639,10 @@
 
     .player-error {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 25;
       background: rgba(6, 9, 16, 0.92);
       display: flex;
@@ -666,7 +697,10 @@
 
     .hud {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 16;
       background: linear-gradient(
         to bottom,
@@ -678,6 +712,7 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      padding: 26px 30px;
       padding: clamp(20px, 2.8vw, 30px) clamp(24px, 3.2vw, 34px);
       opacity: 0;
       pointer-events: none;
@@ -710,6 +745,7 @@
     .hud-meta { min-width: 0; }
 
     .hud-title {
+      font-size: 1.15rem;
       font-size: clamp(0.98rem, 2.2vw, 1.32rem);
       font-weight: 800;
       color: #fff;
@@ -746,7 +782,10 @@
     .ingest-badge.is-storing::before {
       content: "";
       position: absolute;
-      inset: 3px;
+      top: 3px;
+      right: 3px;
+      bottom: 3px;
+      left: 3px;
       border-radius: 50%;
       border: 2.5px solid rgba(255, 255, 255, 0.15);
       border-top-color: #ffffff;
@@ -756,7 +795,10 @@
     .ingest-badge.is-direct::before {
       content: "";
       position: absolute;
-      inset: 3px;
+      top: 3px;
+      right: 3px;
+      bottom: 3px;
+      left: 3px;
       border-radius: 50%;
       border: 2px solid rgba(148, 163, 184, 0.45);
     }
@@ -776,6 +818,7 @@
     }
 
     .dish-num {
+      font-size: 2.15rem;
       font-size: clamp(1.85rem, 3.6vw, 2.5rem);
       font-weight: 900;
       line-height: 1;
@@ -787,7 +830,7 @@
     }
 
     .dish-info { display: flex; flex-direction: column; gap: 3px; }
-    .dish-name { font-size: clamp(0.95rem, 2vw, 1.2rem); font-weight: 800; color: #fff; }
+    .dish-name { font-size: 1.08rem; font-size: clamp(0.95rem, 2vw, 1.2rem); font-weight: 800; color: #fff; }
     .dish-live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: #cbd5e1; }
     .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
@@ -874,7 +917,10 @@
 
     .yt-track-fill {
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       width: 100%;
       transform-origin: left center;
       transform: scaleX(0);
@@ -982,7 +1028,10 @@
 
     .mob-sheet-backdrop {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 160;
       background: rgba(0, 0, 0, 0.56);
       opacity: 0;
@@ -994,6 +1043,7 @@
 
     .mob-sheet {
       position: fixed;
+      right: 28px;
       right: max(28px, env(safe-area-inset-right));
       top: 50%;
       transform: translate3d(20px, -50%, 0);
@@ -1176,7 +1226,10 @@
 
     .drawer-backdrop {
       position: fixed;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 50;
       background: rgba(0, 0, 0, 0.62);
       opacity: 0;
@@ -1206,7 +1259,8 @@
     .side-drawer.open { transform: translate3d(0, 0, 0); }
 
     .drawer-head {
-      padding: max(22px, env(safe-area-inset-top)) 20px 16px 20px;
+      padding: 22px 20px 16px 20px;
+      padding-top: max(22px, env(safe-area-inset-top));
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
     }
@@ -1240,7 +1294,8 @@
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
       overscroll-behavior: contain;
-      padding: 16px 20px max(28px, env(safe-area-inset-bottom)) 20px;
+      padding: 16px 20px 28px 20px;
+      padding-bottom: max(28px, env(safe-area-inset-bottom));
     }
 
     .list-pane { display: flex; flex-direction: column; gap: 11px; }
@@ -1274,7 +1329,20 @@
     }
 
     .ch-logo img { width: 100%; height: 100%; object-fit: cover; display: block; position: relative; z-index: 2; }
-    .ch-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 0.68rem; font-weight: 800; color: #fff; z-index: 1; }
+    .ch-fallback {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.68rem;
+      font-weight: 800;
+      color: #fff;
+      z-index: 1;
+    }
 
     .yp-badge {
       width: 46px;
@@ -1300,6 +1368,7 @@
     .d-tag.live { background: rgba(229, 9, 20, 0.28); color: #fca5a5; }
 
     body.mobile-client .hud {
+      padding: 14px 20px 16px 20px;
       padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     }
     body.mobile-client .icon-btn { width: 40px; height: 40px; border-radius: 11px; }
@@ -1327,7 +1396,10 @@
 
     body.mobile-portrait .stage {
       position: relative;
-      inset: auto;
+      top: auto;
+      right: auto;
+      bottom: auto;
+      left: auto;
       width: 100%;
       height: 0;
       padding-top: 56.25%;
@@ -1389,7 +1461,7 @@
 
     body.mobile-portrait .drawer-head { padding: 12px 14px; }
     body.mobile-portrait .d-tab { padding: 10px 12px; font-size: 0.84rem; }
-    body.mobile-portrait .drawer-scroll { padding: 12px 14px max(18px, env(safe-area-inset-bottom)); }
+    body.mobile-portrait .drawer-scroll { padding: 12px 14px 18px; padding-bottom: max(18px, env(safe-area-inset-bottom)); }
     body.mobile-portrait .list-pane { gap: 9px; }
     body.mobile-portrait .d-item { padding: 11px 13px; min-height: 70px; gap: 12px; }
     body.mobile-portrait .hud-toast { top: 10px; font-size: 0.76rem; padding: 7px 14px; }
@@ -2014,9 +2086,12 @@
     let lastSavedPosTime = 0;
     let lastServerSyncTime = 0;
     let audioAutoChecked = false;
+    let audioCheckStartPos = -1;
     let subCues = [];
+    let subMaxEnd = [];
     let subLoadedId = "";
     let subLoading = false;
+    let subTickerId = 0;
 
     const initDefMode = getDefaultStartupMode();
     if (bootSplashText) {
@@ -2354,7 +2429,7 @@
     window.addEventListener("orientationchange", syncOrientationLayout);
     window.addEventListener("resize", syncOrientationLayout, { passive: true });
 
-    /* Unified Settings Panel — Captions Shown ONLY When External Subtitles Exist */
+    /* Unified Settings Panel — Captions Shown Only When External Subtitles Exist */
     function focusSettingsFirstRow(preferSelector = "") {
       if (IS_MOBILE_CLIENT) return;
       requestAnimationFrame(() => {
@@ -3248,7 +3323,7 @@
       hudMeta.classList.toggle("hidden", !vod);
       centerPlayWrap.classList.toggle("hidden", !vod);
       progressRow.classList.toggle("hidden", !vod);
-      if (!vod) { stopProgressRaf(); updateIngestIndicator(null); subOverlay.classList.remove("show"); }
+      if (!vod) { stopProgressRaf(); stopSubTicker(); updateIngestIndicator(null); subOverlay.classList.remove("show"); }
       syncPortraitMeta();
     }
 
@@ -3326,7 +3401,8 @@
 
       const extSubs = getExtSubs(item);
       if (!extSubs.length || !preserveCurrentSelection || (vodSubId && !extSubs.some((s) => s.id === vodSubId))) {
-        vodSubId = ""; subCues = []; subLoadedId = ""; subOverlay.classList.remove("show");
+        stopSubTicker();
+        vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = ""; subOverlay.classList.remove("show");
       }
 
       populatedTracksSig = JSON.stringify([item.id, tracks.map((t) => t.index), extSubs.map((s) => [s.id, s.label])]);
@@ -3339,8 +3415,9 @@
     }
 
     function setVodSub(subId) {
+      stopSubTicker();
       vodSubId = String(subId || "");
-      subCues = []; subLoadedId = ""; subOverlay.classList.remove("show");
+      subCues = []; subMaxEnd = []; subLoadedId = ""; subOverlay.classList.remove("show");
       resetHudTimer();
       if (vodSubId) loadExternalSubtitle(vodSubId);
     }
@@ -3625,6 +3702,7 @@
       if ((!navigator.onLine || isNetOffline) && (transcodeMode || !isTimeBuffered(clamped))) { showOfflineScreen(); return; }
 
       const floored = Math.floor(clamped);
+      audioCheckStartPos = -1;
       maxConfirmedPos = floored; explicitSeekTarget = floored; seekLockUntil = Date.now() + 2500;
       safeSetStorage(devProgressKey(activeYPlayId), String(floored));
       syncProgressToServer(activeYPlayId, floored, true, false);
@@ -3655,7 +3733,7 @@
       touchSingleTimer = setTimeout(() => { if (isHudVisible()) hideHud(); else showHud(isCenterPlayReady() ? centerPlayBtn : menuBtn, 4200); }, 320);
     });
 
-    /* External Subtitles Only (.srt / .vtt uploaded via bot) */
+    /* External Subtitles Only — 80ms Binary-Search Sync + Overlapping Cue Support */
     function parseVttTime(s) {
       const p = s.trim().split(":");
       if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
@@ -3674,7 +3752,33 @@
         const text = lines.slice(arrowIdx + 1).join("\n").replace(/<[^>]+>/g, "").trim();
         if (text && isFinite(s) && isFinite(e) && e > s) out.push({ start: s, end: e, text });
       }
+      out.sort((a, b) => a.start - b.start || a.end - b.end);
       return out;
+    }
+
+    function buildSubMaxEnds(cues) {
+      const maxEnds = new Array(cues.length);
+      let m = 0;
+      for (let i = 0; i < cues.length; i++) {
+        if (cues[i].end > m) m = cues[i].end;
+        maxEnds[i] = m;
+      }
+      return maxEnds;
+    }
+
+    function startSubTicker() {
+      if (subTickerId || isLive || !vodSubId || subLoadedId !== vodSubId || video.paused || isSystemStopped) return;
+      subTickerId = setInterval(() => {
+        if (isLive || !vodSubId || subLoadedId !== vodSubId || video.paused || isSystemStopped || launchOpen || offlineOpen) {
+          stopSubTicker();
+          return;
+        }
+        renderActiveSubtitle(getDisplayTimeNow());
+      }, 80);
+    }
+
+    function stopSubTicker() {
+      if (subTickerId) { clearInterval(subTickerId); subTickerId = 0; }
     }
 
     async function loadExternalSubtitle(subId) {
@@ -3690,29 +3794,55 @@
         const parsed = parseVttCues(await res.text());
         if (!parsed.length) throw new Error("Empty cues");
         if (session === playSessionId && itemId === activeYPlayId && vodSubId === subId) {
-          subCues = parsed; subLoadedId = subId;
+          subCues = parsed;
+          subMaxEnd = buildSubMaxEnds(parsed);
+          subLoadedId = subId;
           renderActiveSubtitle(getDisplayTimeNow());
+          if (!video.paused && !isSystemStopped) startSubTicker();
         }
       } catch (_) {
         if (session === playSessionId && itemId === activeYPlayId && vodSubId === subId) {
-          vodSubId = ""; subCues = []; subLoadedId = ""; subOverlay.classList.remove("show");
+          stopSubTicker();
+          vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = ""; subOverlay.classList.remove("show");
           showHudToast("Failed to load subtitle file", 2200);
         }
       } finally { subLoading = false; }
     }
 
     function renderActiveSubtitle(curSec) {
-      if (isLive || !vodSubId) { subOverlay.classList.remove("show"); return; }
+      if (isLive || !vodSubId) {
+        if (subOverlay.classList.contains("show")) subOverlay.classList.remove("show");
+        return;
+      }
       if (subLoadedId !== vodSubId) { loadExternalSubtitle(vodSubId); return; }
-      const cue = subCues.find((c) => curSec >= c.start && curSec <= c.end);
-      if (cue) {
-        if (subText.textContent !== cue.text) subText.textContent = cue.text;
-        subOverlay.classList.add("show");
-      } else subOverlay.classList.remove("show");
+      const n = subCues.length;
+      if (!n) {
+        if (subOverlay.classList.contains("show")) subOverlay.classList.remove("show");
+        return;
+      }
+      let lo = 0, hi = n - 1, idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (subCues[mid].start <= curSec) { idx = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+      const hits = [];
+      for (let i = idx; i >= 0; i--) {
+        if (subMaxEnd[i] < curSec) break;
+        if (subCues[i].end >= curSec && !hits.includes(subCues[i].text)) hits.push(subCues[i].text);
+      }
+      if (hits.length) {
+        hits.reverse();
+        const joined = hits.join("\n");
+        if (subText.textContent !== joined) subText.textContent = joined;
+        if (!subOverlay.classList.contains("show")) subOverlay.classList.add("show");
+      } else if (subOverlay.classList.contains("show")) {
+        subOverlay.classList.remove("show");
+      }
     }
 
     async function cleanupPlayers() {
-      stopProgressRaf(); clearRemoteHoldTimer();
+      stopProgressRaf(); stopSubTicker(); clearRemoteHoldTimer();
       clearTimeout(unmuteTimer); clearTimeout(unmuteVerifyTimer); clearTimeout(channelWatchdogTimer);
       hideError();
       video.classList.remove("has-frame"); video.muted = true;
@@ -3827,7 +3957,7 @@
       if (resetErrorFlag) channelErrorReported = false;
       activeChannelNum = Number(ch.num); activeChannelStreamSig = `${ch.url}|${ch.kid || ""}|${ch.key || ""}`;
       activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = "";
-      forceAudioTranscode = false; forceSafeAudio = false; vodSubId = ""; subCues = []; subLoadedId = "";
+      forceAudioTranscode = false; forceSafeAudio = false; vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = "";
       dishNum.textContent = fmtChNum(ch.num); dishName.textContent = ch.name;
       pendingResumeTime = 0; maxConfirmedPos = 0; explicitSeekTarget = -1; seekLockUntil = 0;
       transcodeMode = false; baseOffset = 0; liveStage = 0;
@@ -3896,6 +4026,7 @@
           audioAutoChecked = false;
         }
       }
+      audioCheckStartPos = -1;
       playSessionId++; video.muted = true;
       const clamped = Math.max(0, Math.floor(targetSec));
       transcodeMode = forceAudioTranscode || forceSafeAudio || Boolean(item.compat_audio) || vodQuality !== "orig" || vodAudioIdx !== 0;
@@ -3917,13 +4048,13 @@
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       activeChannelNum = 0; activeChannelStreamSig = ""; activeYPlayId = String(item.id); activeYPlayIdx = idx;
-      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; vodQuality = "orig";
+      populatedTracksSig = ""; errorRetries = 0; audioAutoChecked = false; audioCheckStartPos = -1; vodQuality = "orig";
       forceAudioTranscode = false; forceSafeAudio = false;
-      vodSubId = ""; subCues = []; subLoadedId = ""; subOverlay.classList.remove("show");
+      stopSubTicker();
+      vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = ""; subOverlay.classList.remove("show");
       exitScrubMode(false); applyAspectMode(0, false); lastHudFocusEl = menuBtn;
 
       populateYPlayTracks(item, false); configureHudMode(true); updateIngestIndicator(item); updateDrawerActiveStates();
-      /* Native MP4 resumes directly over byte-range stream — avoid forcing FFmpeg remux on resume/retry */
       transcodeMode = Boolean(item.compat_audio) || vodAudioIdx !== 0;
       hudTitle.textContent = item.title;
       hudSub.textContent = `#${String(idx + 1).padStart(2, "0")} • ${normalizeVodQualityLabel(item)} • ${fmtGB(item.file_size)}`;
@@ -3998,6 +4129,7 @@
       }
 
       syncIcons();
+      if (!isLive && vodSubId && subLoadedId === vodSubId) startSubTicker();
       if (!isLive && isHudVisible() && !isScrubbing) startProgressRaf();
       if (isHudVisible() && !isScrubbing && !settingsOpen) resetHudTimer(3200);
     });
@@ -4014,7 +4146,7 @@
     });
     video.addEventListener("canplay", () => { if (!video.paused && !isSystemStopped && !launchOpen && !offlineOpen) hideLoading(); });
     video.addEventListener("pause", () => {
-      stopProgressRaf(); hideLoading(); syncIcons();
+      stopProgressRaf(); stopSubTicker(); hideLoading(); syncIcons();
       if (!isLive && activeYPlayId && maxConfirmedPos > 2) {
         safeSetStorage(devProgressKey(activeYPlayId), String(Math.floor(maxConfirmedPos)));
         syncProgressToServer(activeYPlayId, maxConfirmedPos, false, false);
@@ -4052,12 +4184,16 @@
       const rawCur = getEffectiveTime(), dur = getEffectiveDuration();
       const curItem = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       const hasAudio = !curItem || !Array.isArray(curItem.audio_tracks) || curItem.audio_tracks.length > 0;
-      if (hasAudio && !audioAutoChecked && !video.muted && (video.currentTime || 0) > 2.2) {
-        audioAutoChecked = true;
-        if (typeof video.webkitAudioDecodedByteCount === "number" && video.webkitAudioDecodedByteCount === 0) {
-          if (!transcodeMode || (!forceSafeAudio && vodQuality === "orig")) {
-            restartYPlayAt(maxConfirmedPos || rawCur, false, true);
-            return;
+      if (hasAudio && !audioAutoChecked && !video.muted && !video.paused && !isPlayerBuffering() && explicitSeekTarget < 0) {
+        const curT = video.currentTime || 0;
+        if (audioCheckStartPos < 0 || curT < audioCheckStartPos) audioCheckStartPos = curT;
+        if ((curT - audioCheckStartPos) > 4.5) {
+          audioAutoChecked = true;
+          if (typeof video.webkitAudioDecodedByteCount === "number" && video.webkitAudioDecodedByteCount === 0) {
+            if (!transcodeMode || (!forceSafeAudio && vodQuality === "orig")) {
+              restartYPlayAt(maxConfirmedPos || rawCur, false, true);
+              return;
+            }
           }
         }
       }
@@ -4081,7 +4217,7 @@
       if (activeYPlayId && displayPos > 2 && now - lastServerSyncTime > 5000) { lastServerSyncTime = now; syncProgressToServer(activeYPlayId, displayPos, false, false); }
     });
     video.addEventListener("ended", () => {
-      stopProgressRaf(); hideLoading();
+      stopProgressRaf(); stopSubTicker(); hideLoading();
       if (isLive || launchOpen || offlineOpen) return;
       const dur = getEffectiveDuration(), finalPos = getDisplayTimeNow();
       if (dur >= 30 && finalPos >= dur - 20) {
@@ -4365,7 +4501,7 @@
     function esc(s) { return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c])); }
 
     function handlePageUnload() {
-      shuttingDown = true; stopProgressRaf(); stopScrubLoop(); clearRemoteHoldTimer();
+      shuttingDown = true; stopProgressRaf(); stopSubTicker(); stopScrubLoop(); clearRemoteHoldTimer();
       if (!isLive && activeYPlayId && maxConfirmedPos > 2) {
         const floored = Math.floor(maxConfirmedPos);
         safeSetStorage(devProgressKey(activeYPlayId), String(floored));
@@ -4390,9 +4526,11 @@
         if (!isLive && activeYPlayId && !video.getAttribute("src")) {
           const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
           if (idx >= 0) loadYPlay(idx, false, maxConfirmedPos || null);
+        } else if (!isLive && vodSubId && subLoadedId === vodSubId && !video.paused) {
+          startSubTicker();
         } else if (isLive && activeChannelNum > 0 && video.paused && (!drawerOpen || isPortraitDocked())) safePlayVideo();
       } else {
-        stopProgressRaf(); clearRemoteHoldTimer();
+        stopProgressRaf(); stopSubTicker(); clearRemoteHoldTimer();
       }
     });
 
