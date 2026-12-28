@@ -1,12 +1,16 @@
 import asyncio
+import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
 import inspect
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import threading
@@ -18,7 +22,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -90,6 +94,8 @@ MAX_MEM_BLOCKS = detect_mem_cache_blocks()
 MAX_CONCURRENT_TRANSMISSIONS = 6
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024
 MAX_EXT_SUB_BYTES = 15 * 1024 * 1024
+MAX_PROXY_PLAYLIST_BYTES = 2 * 1024 * 1024
+MAX_PROXY_SEGMENT_BYTES = 25 * 1024 * 1024
 MAX_CONCURRENT_PLAY_PROCS = 3
 DEVICE_ONLINE_TTL = 25
 CLIENT_FAIL_COOLDOWN = 600
@@ -158,6 +164,7 @@ if "max_concurrent_transmissions" in inspect.signature(Client.__init__).paramete
 tg_client = Client(**_client_kwargs)
 
 _JSON_LOCK = threading.Lock()
+_DYN_LOCK = threading.Lock()
 _DISK_WRITE_POOL = ThreadPoolExecutor(max_workers=1)
 active_play_procs: OrderedDict[str, asyncio.subprocess.Process] = OrderedDict()
 play_proc_lock = asyncio.Lock()
@@ -914,6 +921,486 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
     ])
 # === PASTE PART 2 RIGHT BELOW THIS LINE ===
 # =============================================================================
+# DYNAMIC CHANNEL RESOLVER — DooPlay Pattern (SSRF-Safe & Non-Blocking)
+# =============================================================================
+DYNAMIC_CACHE: dict[str, dict] = {}
+DYNAMIC_LAST_NUME: dict[str, str] = {}
+DYNAMIC_CACHE_TTL = 300
+DYNAMIC_FAIL_COOLDOWN = 60
+DYNAMIC_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """Allow only public http/https targets (blocks loopback, private, link-local, metadata IPs)."""
+    try:
+        p = urlparse(str(url or "").strip())
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return False
+        host = p.hostname.strip().lower().rstrip(".")
+        if not host or host == "localhost" or host.endswith((".local", ".internal")):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            return not (
+                ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+            )
+        except ValueError:
+            pass
+        infos = socket.getaddrinfo(host, None)
+        if not infos:
+            return False
+        for info in infos:
+            ip_str = info[4][0]
+            ip = ipaddress.ip_address(ip_str)
+            if (
+                ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+            ):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_safe_public_url(newurl):
+            raise urllib.error.URLError("Blocked unsafe redirect target")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _sign_proxy_url(channel_num: int, abs_url: str) -> str:
+    return hashlib.sha256(f"{BOT_TOKEN}|{channel_num}|{abs_url}".encode("utf-8")).hexdigest()[:16]
+
+
+def _decode_proxy_url(u: str) -> str:
+    raw = str(u or "").strip()
+    pad = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode((raw + pad).encode("ascii")).decode("utf-8")
+
+
+def _encode_proxy_url(abs_url: str) -> str:
+    return base64.urlsafe_b64encode(abs_url.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _dyn_site_base(resolver: dict) -> str:
+    site = str(resolver.get("site") or "").strip().rstrip("/")
+    if not site:
+        return ""
+    if site.startswith(("http://", "https://")):
+        return site
+    return f"https://{site}"
+
+
+def _dyn_referer(resolver: dict) -> str:
+    base = _dyn_site_base(resolver)
+    return f"{base}/" if base else ""
+
+
+def _dyn_channel_key(resolver: dict) -> str:
+    return f"{resolver.get('site', '')}|{resolver.get('post_id', '')}"
+
+
+def _dyn_key(resolver: dict, nume: str = "1") -> str:
+    return hashlib.md5(f"{_dyn_channel_key(resolver)}|{nume}".encode("utf-8")).hexdigest()
+
+
+def _clear_dynamic_cache(resolver: Optional[dict]):
+    if not isinstance(resolver, dict):
+        return
+    ch_key = _dyn_channel_key(resolver)
+    sources = resolver.get("sources") or [{"nume": str(resolver.get("nume") or "1")}]
+    with _DYN_LOCK:
+        DYNAMIC_LAST_NUME.pop(ch_key, None)
+        for src in sources:
+            if isinstance(src, dict):
+                DYNAMIC_CACHE.pop(_dyn_key(resolver, str(src.get("nume") or "1")), None)
+        DYNAMIC_CACHE.pop(_dyn_key(resolver, str(resolver.get("nume") or "1")), None)
+
+
+def is_static_stream_url(url: str) -> bool:
+    path_low = urlparse(str(url or "")).path.lower()
+    return path_low.endswith((".m3u8", ".mpd", ".ts", ".flv", ".mp4", ".mkv", ".webm"))
+
+
+def is_dynamic_page_url(raw_url: str, kid: str = "") -> bool:
+    """Detect dynamic channel webpage URLs without misclassifying static /live/.../master.m3u8 links."""
+    if kid or not raw_url:
+        return False
+    p = urlparse(str(raw_url).strip())
+    if p.scheme not in ("http", "https") or not p.netloc:
+        return False
+    if is_static_stream_url(raw_url):
+        return False
+    return "/live/" in p.path.lower()
+
+
+def extract_token_expiry(url: str) -> Optional[int]:
+    try:
+        if not url:
+            return None
+        qs = parse_qs(urlparse(url).query)
+        ts_list: list[int] = []
+        for tok in qs.get("token") or []:
+            for part in tok.split("-"):
+                if part.isdigit() and 10 <= len(part) <= 11:
+                    ts = int(part)
+                    if 1_000_000_000 < ts < 4_000_000_000:
+                        ts_list.append(ts)
+        if ts_list:
+            return max(ts_list)
+        for k in ("exp", "expires"):
+            for val in qs.get(k) or []:
+                if val.isdigit() and 10 <= len(val) <= 11:
+                    ts = int(val)
+                    if 1_000_000_000 < ts < 4_000_000_000:
+                        return ts
+        return None
+    except Exception:
+        return None
+
+
+def is_link_expired(url: str, buffer_sec: int = 60) -> bool:
+    exp = extract_token_expiry(url)
+    if not exp:
+        return False
+    return time.time() >= (exp - buffer_sec)
+
+
+def replace_token_in_url(target_url: str, fresh_base: str) -> str:
+    """Replace an expired token= param (or append it if missing) while preserving all other query args."""
+    fresh_qs = parse_qs(urlparse(fresh_base).query)
+    fresh_tokens = fresh_qs.get("token")
+    if not fresh_tokens:
+        return target_url
+    fresh_tok = fresh_tokens[0]
+    p = urlparse(target_url)
+    pairs = parse_qsl(p.query, keep_blank_values=True)
+    replaced = False
+    new_pairs = []
+    for k, v in pairs:
+        if k == "token":
+            new_pairs.append((k, fresh_tok))
+            replaced = True
+        else:
+            new_pairs.append((k, v))
+    if not replaced:
+        new_pairs.append(("token", fresh_tok))
+    return p._replace(query=urlencode(new_pairs)).geturl()
+
+
+def _dyn_get(url: str, timeout: int = 8, headers_extra: Optional[dict] = None) -> Optional[str]:
+    if not _is_safe_public_url(url):
+        return None
+    headers = {"User-Agent": DYNAMIC_UA, "Accept": "*/*"}
+    if headers_extra:
+        headers.update(headers_extra)
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with _SAFE_OPENER.open(req, timeout=timeout) as r:
+            return r.read(MAX_PROXY_PLAYLIST_BYTES).decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+
+
+def _dyn_post(url: str, data: dict, timeout: int = 8, headers_extra: Optional[dict] = None) -> Optional[str]:
+    if not _is_safe_public_url(url):
+        return None
+    headers = {
+        "User-Agent": DYNAMIC_UA,
+        "Accept": "*/*",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    }
+    if headers_extra:
+        headers.update(headers_extra)
+    try:
+        body = urlencode(data).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with _SAFE_OPENER.open(req, timeout=timeout) as r:
+            return r.read(MAX_PROXY_PLAYLIST_BYTES).decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+
+
+def _extract_html_attr(attrs: str, name: str) -> str:
+    m = re.search(rf"\b{re.escape(name)}\s*=\s*['\"]([^'\"]+)['\"]", attrs, re.IGNORECASE)
+    return html.unescape(m.group(1)).strip() if m else ""
+
+
+def resolve_dynamic_source_sync(
+    site: str,
+    post_id: str,
+    nume: str,
+    page_slug: str = "",
+    page_url: str = "",
+    dtype: str = "movie",
+) -> Optional[str]:
+    if not site or not post_id:
+        return None
+    base = site.rstrip("/") if site.startswith(("http://", "https://")) else f"https://{site.rstrip('/')}"
+    ref_page = page_url.strip() or (f"{base}/live/{page_slug}/" if page_slug else f"{base}/")
+    ajax_headers = {"Referer": ref_page, "Origin": base, "X-Requested-With": "XMLHttpRequest"}
+    body = _dyn_post(
+        f"{base}/wp-admin/admin-ajax.php",
+        {"action": "doo_player_ajax", "post": post_id, "nume": nume, "type": dtype or "movie"},
+        8,
+        ajax_headers,
+    )
+    if not body:
+        return None
+
+    embed_url = ""
+    try:
+        parsed_json = json.loads(body)
+        if isinstance(parsed_json, dict):
+            embed_url = str(parsed_json.get("embed_url") or "")
+    except Exception:
+        m = re.search(r'"embed_url"\s*:\s*"([^"]+)"', body)
+        embed_url = m.group(1) if m else ""
+    embed_url = html.unescape(embed_url.replace("\\/", "/")).strip()
+    if not embed_url:
+        m_if = re.search(r'<iframe[^>]+src=["\']([^"\']+)["\']', body, re.IGNORECASE)
+        embed_url = html.unescape(m_if.group(1)).strip() if m_if else ""
+    if not embed_url:
+        return None
+    if embed_url.startswith("//"):
+        embed_url = f"https:{embed_url}"
+    elif embed_url.startswith("/"):
+        embed_url = urljoin(base, embed_url)
+
+    if not _is_safe_public_url(embed_url):
+        return None
+
+    if is_static_stream_url(embed_url):
+        return embed_url
+
+    embed_html = _dyn_get(embed_url, 8, {"Referer": ref_page})
+    if not embed_html:
+        return None
+    cleaned = html.unescape(embed_html).replace("\\/", "/")
+    for pattern in (
+        r'["\'](https?://[^"\'\s<>]+\.m3u8[^"\'\s<>]*)["\']',
+        r'["\'](https?://[^"\'\s<>]+\.mpd[^"\'\s<>]*)["\']',
+    ):
+        m = re.search(pattern, cleaned, re.IGNORECASE)
+        if m and _is_safe_public_url(m.group(1)):
+            return m.group(1)
+    return None
+
+
+def get_fresh_dynamic_url_sync(ch: dict, force: bool = False) -> Optional[str]:
+    resolver = ch.get("resolver")
+    if not isinstance(resolver, dict):
+        return None
+    site = str(resolver.get("site") or "").strip()
+    post_id = str(resolver.get("post_id") or "").strip()
+    page_slug = str(resolver.get("page_slug") or "").strip()
+    page_url = str(resolver.get("page_url") or "").strip()
+    default_type = str(resolver.get("type") or "movie").strip()
+    raw_sources = resolver.get("sources")
+    sources = raw_sources if isinstance(raw_sources, list) and raw_sources else [
+        {"nume": str(resolver.get("nume") or "1"), "label": "Main", "type": default_type}
+    ]
+    ch_key = _dyn_channel_key(resolver)
+    now = time.time()
+
+    with _DYN_LOCK:
+        last_working = DYNAMIC_LAST_NUME.get(ch_key, "")
+
+    ordered = sorted(
+        [s for s in sources if isinstance(s, dict)],
+        key=lambda s: 0 if str(s.get("nume") or "1") == last_working else 1,
+    )
+
+    for src in ordered:
+        nume = str(src.get("nume") or "1")
+        src_type = str(src.get("type") or default_type or "movie")
+        key = _dyn_key(resolver, nume)
+        with _DYN_LOCK:
+            cached = dict(DYNAMIC_CACHE.get(key) or {})
+        if not force and cached:
+            if float(cached.get("failed_until") or 0) > now:
+                continue
+            c_url = str(cached.get("url") or "")
+            if c_url and float(cached.get("expires_at") or 0) > now and not is_link_expired(c_url, 60):
+                return c_url
+        fresh = resolve_dynamic_source_sync(site, post_id, nume, page_slug, page_url, src_type)
+        if not fresh:
+            with _DYN_LOCK:
+                DYNAMIC_CACHE[key] = {"url": "", "expires_at": 0, "failed_until": now + DYNAMIC_FAIL_COOLDOWN, "fetched_at": now}
+            continue
+        exp_ts = extract_token_expiry(fresh)
+        expires_at = (exp_ts - 60) if exp_ts else (now + DYNAMIC_CACHE_TTL)
+        with _DYN_LOCK:
+            DYNAMIC_CACHE[key] = {"url": fresh, "expires_at": max(now + 60, expires_at), "failed_until": 0, "fetched_at": now}
+            DYNAMIC_LAST_NUME[ch_key] = nume
+        return fresh
+    return None
+
+
+async def fetch_page_build_resolver(page_url: str) -> Optional[dict]:
+    if not is_dynamic_page_url(page_url):
+        return None
+    p = urlparse(page_url.strip())
+    m_slug = re.search(r"/live/([^/]+)/?", p.path)
+    if not m_slug:
+        return None
+    page_html = await asyncio.to_thread(_dyn_get, page_url, 8, None)
+    if not page_html:
+        return None
+
+    sources: list[dict] = []
+    seen_numes: set[str] = set()
+    first_post_id = ""
+    first_type = "movie"
+
+    for m in re.finditer(r"<li\b([^>]*\bdooplay_player_option\b[^>]*)>(.*?)</li>", page_html, re.IGNORECASE | re.DOTALL):
+        attrs, inner = m.group(1), m.group(2)
+        post_id = _extract_html_attr(attrs, "data-post")
+        nume = _extract_html_attr(attrs, "data-nume")
+        dtype = _extract_html_attr(attrs, "data-type") or "movie"
+        label_clean = truncate_text(html.unescape(re.sub(r"<[^>]+>", " ", inner)), 20)
+        if post_id and nume and nume not in seen_numes:
+            seen_numes.add(nume)
+            if not first_post_id:
+                first_post_id = post_id
+                first_type = dtype
+            sources.append({"nume": nume, "label": label_clean or f"Source {len(sources) + 1}", "type": dtype})
+
+    if not first_post_id:
+        for m in re.finditer(r"<[^>]+\bdata-post=['\"](\d+)['\"][^>]*>", page_html, re.IGNORECASE):
+            tag = m.group(0)
+            post_id = m.group(1)
+            nume = _extract_html_attr(tag, "data-nume")
+            dtype = _extract_html_attr(tag, "data-type") or "movie"
+            if not first_post_id:
+                first_post_id = post_id
+                first_type = dtype
+            if nume and nume not in seen_numes:
+                seen_numes.add(nume)
+                sources.append({"nume": nume, "label": f"Source {len(sources) + 1}", "type": dtype})
+
+    if not first_post_id:
+        return None
+    if not sources:
+        sources = [{"nume": "1", "label": "Main", "type": first_type}]
+
+    return {
+        "site": p.netloc,
+        "page_url": page_url.strip(),
+        "page_slug": m_slug.group(1),
+        "post_id": first_post_id,
+        "nume": sources[0]["nume"],
+        "type": first_type,
+        "sources": sources,
+    }
+
+
+def _make_proxy_ref(channel_num: int, abs_url: str, is_playlist: bool) -> str:
+    enc = _encode_proxy_url(abs_url)
+    sig = _sign_proxy_url(channel_num, abs_url)
+    kind = "sub" if is_playlist else "seg"
+    return f"/api/proxy/{channel_num}/{kind}?u={enc}&s={sig}"
+
+
+def rewrite_playlist_for_proxy(content: str, channel_num: int, base_url: str) -> str:
+    """Recursively route sub-playlists -> /sub and segments/keys/maps -> /seg."""
+    out: list[str] = []
+    expect_playlist = False
+    for line in content.splitlines():
+        s = line.strip()
+        if not s:
+            out.append(line)
+            continue
+        if s.startswith("#"):
+            tag_name = s.split(":", 1)[0].upper()
+            if 'URI="' in s:
+                def _repl_uri(match: re.Match, t_name: str = tag_name) -> str:
+                    raw_uri = match.group(1).strip()
+                    if not raw_uri or raw_uri.startswith(("skd://", "data:")):
+                        return match.group(0)
+                    abs_u = urljoin(base_url, raw_uri)
+                    if not abs_u.startswith(("http://", "https://")):
+                        return match.group(0)
+                    uri_is_pl = (
+                        t_name in ("#EXT-X-MEDIA", "#EXT-X-I-FRAME-STREAM-INF")
+                        or urlparse(abs_u).path.lower().endswith(".m3u8")
+                    )
+                    return f'URI="{_make_proxy_ref(channel_num, abs_u, uri_is_pl)}"'
+
+                out.append(re.sub(r'URI="([^"]+)"', _repl_uri, line))
+            else:
+                out.append(line)
+            if tag_name == "#EXT-X-STREAM-INF":
+                expect_playlist = True
+            continue
+
+        abs_url = urljoin(base_url, s)
+        if not abs_url.startswith(("http://", "https://")):
+            out.append(line)
+            expect_playlist = False
+            continue
+        is_pl = expect_playlist or urlparse(abs_url).path.lower().endswith(".m3u8")
+        expect_playlist = False
+        out.append(_make_proxy_ref(channel_num, abs_url, is_pl))
+    return "\n".join(out)
+
+
+def _read_upstream_sync(url: str, referer: str, timeout: int, max_bytes: int) -> tuple[bytes, str]:
+    if not _is_safe_public_url(url):
+        raise ValueError("Unsafe upstream URL")
+    headers = {"User-Agent": DYNAMIC_UA, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    with _SAFE_OPENER.open(req, timeout=timeout) as r:
+        data = r.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("Upstream response exceeded safety limit")
+        ctype = str(r.headers.get("Content-Type") or "").split(";")[0].strip()
+        return data, ctype
+
+
+def _fetch_dynamic_target_sync(
+    ch: dict,
+    target_url: str,
+    timeout: int,
+    max_bytes: int,
+    is_root_playlist: bool = False,
+) -> tuple[bytes, str, str]:
+    """Fetch upstream URL in worker thread; auto-refresh token once on expiry or 401/403."""
+    resolver = ch.get("resolver")
+    is_dyn = isinstance(resolver, dict)
+    referer = _dyn_referer(resolver) if is_dyn else ""
+    cur_url = target_url
+
+    if is_dyn and not is_root_playlist and is_link_expired(cur_url, 60):
+        fresh = get_fresh_dynamic_url_sync(ch, force=False)
+        if fresh:
+            cur_url = replace_token_in_url(target_url, fresh)
+
+    try:
+        data, ctype = _read_upstream_sync(cur_url, referer, timeout, max_bytes)
+        return data, ctype, cur_url
+    except urllib.error.HTTPError as e:
+        if is_dyn and e.code in (401, 403, 404, 410):
+            fresh2 = get_fresh_dynamic_url_sync(ch, force=True)
+            if fresh2:
+                retry_url = fresh2 if is_root_playlist else replace_token_in_url(target_url, fresh2)
+                if retry_url != cur_url:
+                    data, ctype = _read_upstream_sync(retry_url, referer, timeout, max_bytes)
+                    return data, ctype, retry_url
+        raise
+
+
+# =============================================================================
 # /YStream — STREAM VERIFICATION, CLEARKEY DRM & RECOVERY MONITOR
 # =============================================================================
 def get_channels_sorted() -> list[dict]:
@@ -923,58 +1410,63 @@ def get_channels_sorted() -> list[dict]:
     return valid
 
 
-def fetch_url_text_sync(url: str, timeout: int = 4) -> tuple[int, str]:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "*/*",
-        },
-    )
+def fetch_url_text_sync(url: str, timeout: int = 4, referer: str = "") -> tuple[int, str]:
+    headers = {"User-Agent": DYNAMIC_UA, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return getattr(resp, "status", 200), resp.read(6144).decode("utf-8", errors="ignore")
 
 
-def verify_playable_with_ffprobe_sync(url: str, timeout: int = 5) -> bool:
+def verify_playable_with_ffprobe_sync(url: str, timeout: int = 5, referer: str = "") -> bool:
     try:
-        cmd = [
-            "ffprobe", "-v", "error",
-            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        cmd = ["ffprobe", "-v", "error", "-user_agent", DYNAMIC_UA]
+        if referer:
+            cmd.extend(["-headers", f"Referer: {referer}\r\n"])
+        cmd.extend([
             "-rw_timeout", "3500000", "-analyzeduration", "2000000", "-probesize", "1000000",
             "-show_entries", "stream=codec_type", "-of", "json", url,
-        ]
+        ])
         streams = json.loads(subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)).get("streams") or []
         return any(isinstance(s, dict) and s.get("codec_type") in ("video", "audio") for s in streams)
     except Exception:
         return False
 
 
-def probe_stream_url_sync(url: str, has_drm_keys: bool = False) -> str:
+def probe_stream_url_sync(url: str, has_drm_keys: bool = False, resolver: Optional[dict] = None) -> str:
+    referer = ""
+    if isinstance(resolver, dict):
+        fresh = get_fresh_dynamic_url_sync({"resolver": resolver}, force=True)
+        if not fresh:
+            return "offline"
+        url = fresh
+        referer = _dyn_referer(resolver)
     if not url or "offline.ystream.local" in url:
         return "offline"
     try:
-        code, sample = fetch_url_text_sync(url, timeout=4)
+        code, sample = fetch_url_text_sync(url, timeout=5 if referer else 4, referer=referer)
         if code < 200 or code >= 400:
             return "offline"
         low_u = url.lower()
         if ".m3u8" in low_u:
-            if "#EXTM3U" not in sample or ("#EXT-X-KEY" in sample and "METHOD=NONE" not in sample and not has_drm_keys):
+            if "#EXTM3U" not in sample or ("#EXT-X-KEY" in sample and "METHOD=NONE" not in sample and not has_drm_keys and not referer):
                 return "offline"
             for line in sample.splitlines():
                 ln = line.strip()
                 if ln and not ln.startswith("#"):
                     child_url = urljoin(url, ln)
                     if ".m3u8" in child_url.lower():
-                        c_code, c_body = fetch_url_text_sync(child_url, timeout=4)
-                        if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body or ("#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys):
+                        c_code, c_body = fetch_url_text_sync(child_url, timeout=5 if referer else 4, referer=referer)
+                        if c_code < 200 or c_code >= 400 or "#EXTM3U" not in c_body or ("#EXT-X-KEY" in c_body and "METHOD=NONE" not in c_body and not has_drm_keys and not referer):
                             return "offline"
                     break
-            return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
+            return "online" if verify_playable_with_ffprobe_sync(url, timeout=6 if referer else 5, referer=referer) else "offline"
         if ".mpd" in low_u:
             if ("<MPD" not in sample and "urn:mpeg:dash" not in sample) or ("contentprotection" in sample.lower() and not has_drm_keys):
                 return "offline"
-            return "online" if has_drm_keys else ("online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline")
-        return "online" if verify_playable_with_ffprobe_sync(url, timeout=5) else "offline"
+            return "online" if has_drm_keys else ("online" if verify_playable_with_ffprobe_sync(url, timeout=6 if referer else 5, referer=referer) else "offline")
+        return "online" if verify_playable_with_ffprobe_sync(url, timeout=6 if referer else 5, referer=referer) else "offline"
     except urllib.error.HTTPError as e:
         return "geo_blocked" if e.code == 403 else "offline"
     except Exception:
@@ -988,7 +1480,10 @@ async def live_check_channels(manual_refresh: bool = False):
     targets = [c for c in chans if c.get("status") != "online" and (manual_refresh or not c.get("client_failed") or (now - float(c.get("failed_at") or 0)) >= CLIENT_FAIL_COOLDOWN)]
     if not targets:
         return
-    results = await asyncio.gather(*(asyncio.to_thread(probe_stream_url_sync, c.get("url", ""), bool(c.get("kid") and c.get("key"))) for c in targets), return_exceptions=True)
+    results = await asyncio.gather(
+        *(asyncio.to_thread(probe_stream_url_sync, c.get("url", ""), bool(c.get("kid") and c.get("key")), c.get("resolver")) for c in targets),
+        return_exceptions=True,
+    )
     changed, recovered_list = False, []
     for ch, res in zip(targets, results):
         if not isinstance(res, Exception) and res == "online":
@@ -1019,7 +1514,7 @@ def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
 def validate_channel_lines(raw_text: str) -> tuple[bool, str, Optional[tuple[str, str, str, str, str]]]:
     lines = [ln.strip() for ln in (raw_text or "").strip().splitlines() if ln.strip()]
     if len(lines) not in (3, 5):
-        return False, "❌ <b>Invalid Format!</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\nOr <b>5 lines</b> (ClearKey DRM):\n<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId (32 hex)\nkey (32 hex)</code>", None
+        return False, "❌ <b>Invalid Format!</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link (or /live/ page URL)\nlogoname.webp</code>\n\nOr <b>5 lines</b> (ClearKey DRM):\n<code>Channel Name\nMPD Stream Link\nlogoname.webp\nkeyId (32 hex)\nkey (32 hex)</code>", None
     name, url, logo = lines[0], lines[1], lines[2]
     kid, key = (lines[3].strip().lower(), lines[4].strip().lower()) if len(lines) == 5 else ("", "")
     if len(name) < 2 or len(name) > 40:
@@ -1056,6 +1551,16 @@ def make_channel_obj(num: int, name: str, url: str, logo: str, kid: str = "", ke
     if has_keys:
         obj["kid"], obj["key"] = kid, key
     return obj
+
+
+def make_dynamic_channel_obj(num: int, name: str, logo: str, resolver: dict) -> dict:
+    palette = ["#d92323", "#c2410c", "#6d28d9", "#be185d", "#0f766e", "#1d4ed8", "#047857", "#7e22ce", "#0369a1"]
+    return {
+        "num": int(num), "id": f"ch_{num}_{re.sub(r'[^a-z0-9]', '', name.lower())[:12]}",
+        "short": re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{num}", "bg": palette[num % len(palette)],
+        "name": name, "type": "dynamic-hls", "url": "", "resolver": resolver,
+        "logo": logo, "status": "offline", "client_failed": False, "failed_at": 0,
+    }
 
 
 async def mark_channel_status(num: int, new_status: str, notify: bool = True, from_client: bool = False):
@@ -1345,11 +1850,7 @@ def check_http_link_alive_sync(url: str) -> bool:
         return False
     req = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "*/*",
-            "Range": "bytes=0-1023",
-        },
+        headers={"User-Agent": DYNAMIC_UA, "Accept": "*/*", "Range": "bytes=0-1023"},
     )
     try:
         with urllib.request.urlopen(req, timeout=6) as resp:
@@ -1427,8 +1928,7 @@ async def zero_idle_recovery_loop():
 def run_ffprobe_target_sync(target: str) -> Optional[dict]:
     try:
         cmd = [
-            "ffprobe", "-v", "error",
-            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "ffprobe", "-v", "error", "-user_agent", DYNAMIC_UA,
             "-analyzeduration", "8000000", "-probesize", "8000000",
             "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,channels:stream_tags=language,title:stream_disposition=attached_pic",
             "-of", "json", target,
@@ -1706,7 +2206,7 @@ def save_media_to_queue(item: dict) -> tuple[bool, int, dict]:
 # DIRECT HTTP/HTTPS LINK INGEST + AUTO FASTSTART + <= 2GB TELEGRAM AUTO-STORE
 # =============================================================================
 def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*", "Range": "bytes=0-1023"}
+    headers = {"User-Agent": DYNAMIC_UA, "Accept": "*/*", "Range": "bytes=0-1023"}
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=12) as resp:
             code = getattr(resp, "status", 200)
@@ -1743,7 +2243,7 @@ def inspect_http_link_sync(url: str) -> tuple[bool, str, dict]:
 
 
 def download_http_to_file_sync(url: str, dest_path: Path, state_ref: dict):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"})
+    req = urllib.request.Request(url, headers={"User-Agent": DYNAMIC_UA, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=25) as resp, open(dest_path, "wb") as out_f:
         total = int(resp.headers.get("Content-Length") or state_ref.get("total_size") or 0)
         if total > 0:
@@ -1916,6 +2416,7 @@ async def build_status_html() -> str:
     ch_working = sum(1 for c in chans if c.get("status") == "online")
     ch_offline = len(chans) - ch_working
     ch_monitored = ch_offline if (dev_online > 0 and ACTIVE_STREAMS_COUNT == 0 and not SYSTEM_STOPPED) else 0
+    ch_dynamic = sum(1 for c in chans if isinstance(c.get("resolver"), dict))
     yp_working = sum(1 for m in yp_items if m.get("status") != "error")
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys_info = await asyncio.to_thread(get_sys_stats)
@@ -1934,8 +2435,10 @@ async def build_status_html() -> str:
         ])) + "</pre>\n",
         "<b>B. Live TV Statistics</b>",
         "<pre>" + html.escape("\n".join([
-            f"Configured Channels   : {len(chans)}", f"Working Channels (🟢) : {ch_working}",
-            f"Offline Channels (🔴) : {ch_offline}", f"Actively Monitored    : {ch_monitored}",
+            f"Configured Channels   : {len(chans)} ({ch_dynamic} dynamic)",
+            f"Working Channels (🟢) : {ch_working}",
+            f"Offline Channels (🔴) : {ch_offline}",
+            f"Actively Monitored    : {ch_monitored}",
         ])) + "</pre>\n",
         "<b>C. YPlay Statistics</b>",
         "<pre>" + html.escape("\n".join([
@@ -2120,7 +2623,31 @@ async def on_interactive_input(_, msg: Message):
                 await msg.reply_text(err_msg, parse_mode=enums.ParseMode.HTML); return
             name, url, logo, kid, key = parsed
             chans = get_channels_sorted()
-            if any(c.get("name", "").strip().lower() == name.lower() or c.get("url", "").strip() == url for c in chans):
+            if is_dynamic_page_url(url, kid):
+                if any(c.get("name", "").strip().lower() == name.lower() for c in chans):
+                    await msg.reply_text("Channel name already exists."); return
+                resolver = await fetch_page_build_resolver(url)
+                if not resolver:
+                    await msg.reply_text("Could not auto-detect stream from that page URL. Site may be blocked or changed."); return
+                ch_key = _dyn_channel_key(resolver)
+                if any(isinstance(c.get("resolver"), dict) and _dyn_channel_key(c["resolver"]) == ch_key for c in chans):
+                    await msg.reply_text("Dynamic channel already exists for that source."); return
+                next_num = max([int(c.get("num") or 0) for c in chans], default=0) + 1
+                new_ch = make_dynamic_channel_obj(next_num, name, logo, resolver)
+                is_working = (await asyncio.to_thread(probe_stream_url_sync, "", False, resolver)) == "online"
+                new_ch["status"], new_ch["client_failed"], new_ch["failed_at"] = ("online" if is_working else "offline"), (not is_working), (0 if is_working else int(time.time()))
+                chans.append(new_ch); write_json(CHANNELS_FILE, chans); broadcast_event("channels"); clear_dialog_state(uid)
+                src_labels = ", ".join(str(s.get("label") or s.get("nume")) for s in resolver.get("sources") or [])
+                dash_txt, dash_kb = build_ystream_dashboard()
+                await msg.reply_text(
+                    f"{'✅' if is_working else '⚠️'} <b>Dynamic Channel #{next_num} ({html.escape(name)}) added ({'🟢 Working' if is_working else '🔴 Offline'})</b>\n"
+                    f"Sources: <code>{html.escape(src_labels or '1')}</code>\n\n{dash_txt}",
+                    parse_mode=enums.ParseMode.HTML,
+                    reply_markup=dash_kb,
+                )
+                return
+
+            if any(c.get("name", "").strip().lower() == name.lower() or (url and c.get("url", "").strip() == url) for c in chans):
                 await msg.reply_text("Channel name or link already exists."); return
             next_num = max([int(c.get("num") or 0) for c in chans], default=0) + 1
             new_ch = make_channel_obj(next_num, name, url, logo, kid, key)
@@ -2139,7 +2666,11 @@ async def on_interactive_input(_, msg: Message):
             missing = [n for n in nums if n not in {int(c.get("num") or 0) for c in chans}]
             if missing:
                 await msg.reply_text(f"Channel not found: {', '.join(map(str, missing))}"); return
-            write_json(CHANNELS_FILE, [c for c in chans if int(c.get("num") or 0) not in set(nums)]); broadcast_event("channels"); clear_dialog_state(uid)
+            num_set = set(nums)
+            for c in chans:
+                if int(c.get("num") or 0) in num_set:
+                    _clear_dynamic_cache(c.get("resolver"))
+            write_json(CHANNELS_FILE, [c for c in chans if int(c.get("num") or 0) not in num_set]); broadcast_event("channels"); clear_dialog_state(uid)
             dash_txt, dash_kb = build_ystream_dashboard()
             await msg.reply_text(f"✅ Removed channel(s): {', '.join(map(str, nums))}\n\n{dash_txt}", parse_mode=enums.ParseMode.HTML, reply_markup=dash_kb)
             return
@@ -2152,7 +2683,12 @@ async def on_interactive_input(_, msg: Message):
             if not ch:
                 await msg.reply_text(f"Channel #{target_num} not found."); return
             set_dialog_state(uid, {"mode": "ys_edit_data", "num": target_num})
-            cur_block = f"{ch.get('name')}\n{ch.get('url')}\n{ch.get('logo')}" + (f"\n{ch.get('kid')}\n{ch.get('key')}" if ch.get("kid") and ch.get("key") else "")
+            if isinstance(ch.get("resolver"), dict):
+                r_obj = ch["resolver"]
+                cur_url = str(r_obj.get("page_url") or f"https://{r_obj.get('site', '')}/live/{r_obj.get('page_slug', '')}/")
+            else:
+                cur_url = str(ch.get("url") or "")
+            cur_block = f"{ch.get('name')}\n{cur_url}\n{ch.get('logo')}" + (f"\n{ch.get('kid')}\n{ch.get('key')}" if ch.get("kid") and ch.get("key") else "")
             await msg.reply_text(f"<b>Editing Channel #{target_num}</b>\n<pre>{html.escape(cur_block)}</pre>\n\nSend updated details (3 or 5 lines):", parse_mode=enums.ParseMode.HTML)
             return
 
@@ -2166,13 +2702,27 @@ async def on_interactive_input(_, msg: Message):
             ch = next((c for c in chans if int(c.get("num") or 0) == target_num), None)
             if not ch:
                 clear_dialog_state(uid); await msg.reply_text("Channel no longer exists."); return
-            has_keys = bool(kid and key)
-            ch["name"], ch["url"], ch["logo"] = name, url, logo
-            ch["type"] = "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls")
-            ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
-            if has_keys: ch["kid"], ch["key"] = kid, key
-            else: ch.pop("kid", None); ch.pop("key", None)
-            is_working = (await asyncio.to_thread(probe_stream_url_sync, url, has_keys)) == "online"
+            old_resolver = ch.get("resolver")
+            if is_dynamic_page_url(url, kid):
+                resolver = await fetch_page_build_resolver(url)
+                if not resolver:
+                    await msg.reply_text("Could not auto-detect stream from that page URL. Site may be blocked or changed."); return
+                _clear_dynamic_cache(old_resolver)
+                ch["name"], ch["url"], ch["logo"] = name, "", logo
+                ch["type"], ch["resolver"] = "dynamic-hls", resolver
+                ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
+                ch.pop("kid", None); ch.pop("key", None)
+                is_working = (await asyncio.to_thread(probe_stream_url_sync, "", False, resolver)) == "online"
+            else:
+                _clear_dynamic_cache(old_resolver)
+                has_keys = bool(kid and key)
+                ch.pop("resolver", None)
+                ch["name"], ch["url"], ch["logo"] = name, url, logo
+                ch["type"] = "dash-clearkey" if has_keys else ("dash" if ".mpd" in url.lower() else "hls")
+                ch["short"] = re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{target_num}"
+                if has_keys: ch["kid"], ch["key"] = kid, key
+                else: ch.pop("kid", None); ch.pop("key", None)
+                is_working = (await asyncio.to_thread(probe_stream_url_sync, url, has_keys)) == "online"
             ch["status"], ch["client_failed"], ch["failed_at"] = ("online" if is_working else "offline"), (not is_working), (0 if is_working else int(time.time()))
             write_json(CHANNELS_FILE, chans); broadcast_event("channels"); clear_dialog_state(uid)
             dash_txt, dash_kb = build_ystream_dashboard()
@@ -2250,7 +2800,7 @@ async def on_callback(_, cq: CallbackQuery):
         if data == "ys:refresh":
             await cq.answer("Refreshing..."); clear_dialog_state(uid); await live_check_channels(manual_refresh=True); await safe_edit_message(cq.message, *build_ystream_dashboard())
         elif data == "ys:add":
-            await cq.answer(); set_dialog_state(uid, {"mode": "ys_add"}); await cq.message.reply_text("<b>Add Live TV Channel</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link\nlogoname.webp</code>\n\nOr <b>5 lines</b> for ClearKey DRM.", parse_mode=enums.ParseMode.HTML)
+            await cq.answer(); set_dialog_state(uid, {"mode": "ys_add"}); await cq.message.reply_text("<b>Add Live TV Channel</b>\nSend <b>3 lines</b>:\n<code>Channel Name\nLive Stream Link (or /live/ page URL)\nlogoname.webp</code>\n\nOr <b>5 lines</b> for ClearKey DRM.", parse_mode=enums.ParseMode.HTML)
         elif data == "ys:remove":
             await cq.answer(); set_dialog_state(uid, {"mode": "ys_remove"}); await cq.message.reply_text("Enter channel number(s) to remove (e.g. 1 or 1 2 4):")
         elif data == "ys:edit":
@@ -2419,13 +2969,110 @@ async def device_offline(request: Request, device_id: str = ""):
 
 @app.get("/api/channels")
 async def api_channels():
-    return {"stopped": SYSTEM_STOPPED, "channels": get_channels_sorted()}
+    result = []
+    for c in get_channels_sorted():
+        entry = dict(c)
+        if isinstance(c.get("resolver"), dict):
+            entry["is_dynamic"] = True
+            entry["play_url"] = f"/api/proxy/{c.get('num')}.m3u8"
+        else:
+            entry["is_dynamic"] = False
+            entry["play_url"] = c.get("url", "")
+        result.append(entry)
+    return {"stopped": SYSTEM_STOPPED, "channels": result}
 
 
 @app.post("/api/channels/{num}/report_error")
 async def api_channel_report_error(num: int):
     await mark_channel_status(num, "offline", notify=True, from_client=True)
     return {"ok": True, "num": num, "status": "offline"}
+
+
+# =============================================================================
+# DYNAMIC LIVE TV PROXY (Non-Blocking, Recursive HLS Rewrite, SSRF/HMAC Protected)
+# =============================================================================
+@app.get("/api/proxy/{channel_num}.m3u8")
+async def proxy_m3u8(channel_num: int):
+    if SYSTEM_STOPPED:
+        raise HTTPException(status_code=503, detail="System shutdown")
+    ch = next((c for c in get_channels_sorted() if int(c.get("num") or 0) == channel_num), None)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    resolver = ch.get("resolver")
+    if isinstance(resolver, dict):
+        fresh = await asyncio.to_thread(get_fresh_dynamic_url_sync, ch, False)
+    else:
+        fresh = str(ch.get("url") or "")
+    if not fresh:
+        raise HTTPException(status_code=503, detail="No stream available")
+    try:
+        raw, _, used_url = await asyncio.to_thread(
+            _fetch_dynamic_target_sync, ch, fresh, 10, MAX_PROXY_PLAYLIST_BYTES, True
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream playlist failed: {exc}")
+    content = raw.decode("utf-8", errors="ignore").lstrip("\ufeff")
+    if "#EXTM3U" not in content:
+        raise HTTPException(status_code=502, detail="Upstream did not return a valid HLS playlist")
+    rewritten = rewrite_playlist_for_proxy(content, channel_num, used_url)
+    return Response(
+        content=rewritten,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/proxy/{channel_num}/sub")
+async def proxy_sub_playlist(channel_num: int, u: str, s: str = ""):
+    if SYSTEM_STOPPED:
+        raise HTTPException(status_code=503, detail="System shutdown")
+    try:
+        target_url = _decode_proxy_url(u)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Bad playlist encoding")
+    if not s or s != _sign_proxy_url(channel_num, target_url):
+        raise HTTPException(status_code=403, detail="Invalid proxy signature")
+    ch = next((c for c in get_channels_sorted() if int(c.get("num") or 0) == channel_num), None)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    try:
+        raw, _, used_url = await asyncio.to_thread(
+            _fetch_dynamic_target_sync, ch, target_url, 10, MAX_PROXY_PLAYLIST_BYTES, False
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Sub-playlist failed: {exc}")
+    content = raw.decode("utf-8", errors="ignore").lstrip("\ufeff")
+    if "#EXTM3U" not in content:
+        raise HTTPException(status_code=502, detail="Invalid sub-playlist response")
+    rewritten = rewrite_playlist_for_proxy(content, channel_num, used_url)
+    return Response(
+        content=rewritten,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/proxy/{channel_num}/seg")
+async def proxy_segment(channel_num: int, u: str, s: str = ""):
+    if SYSTEM_STOPPED:
+        raise HTTPException(status_code=503, detail="System shutdown")
+    try:
+        seg_url = _decode_proxy_url(u)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Bad segment encoding")
+    if not s or s != _sign_proxy_url(channel_num, seg_url):
+        raise HTTPException(status_code=403, detail="Invalid proxy signature")
+    ch = next((c for c in get_channels_sorted() if int(c.get("num") or 0) == channel_num), None)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    try:
+        data, ctype, _ = await asyncio.to_thread(
+            _fetch_dynamic_target_sync, ch, seg_url, 15, MAX_PROXY_SEGMENT_BYTES, False
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Segment fetch failed: {exc}")
+    media_type = ctype if ctype and "html" not in ctype.lower() else "video/mp2t"
+    return Response(content=data, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/yplay/library")
@@ -2596,7 +3243,7 @@ async def yplay_stream(item_ref: str, request: Request):
                 if total_size > 0 and pos > end_byte:
                     return
 
-                req_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Accept": "*/*"}
+                req_headers = {"User-Agent": DYNAMIC_UA, "Accept": "*/*"}
                 if pos > 0 or end_byte >= 0:
                     req_headers["Range"] = f"bytes={pos}-{end_byte if end_byte >= 0 else ''}"
                 expired_flag = {"expired": False}
@@ -2826,7 +3473,6 @@ async def yplay_play_stream(
     is_transcode = q_clean in ("720", "480", "360")
     dev_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:48] or f"anon_{uuid.uuid4().hex[:8]}"
 
-    # Restored proven low-latency FFmpeg pipeline (no -frag_duration / -min_frag_duration cutting)
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
         "-probesize", "2M", "-analyzeduration", "2000000",
@@ -2892,119 +3538,3 @@ async def yplay_play_stream(
                     active_play_procs.pop(dev_key, None)
 
     return StreamingResponse(remux_gen(), status_code=200, media_type="video/mp4", headers={"Cache-Control": "no-store"})
-
-
-
-
-@app.get("/api/testsite")
-async def api_testsite(url: str = "https://tamilultratv.org/live/sun-tv-new/"):
-    def _run(page_url: str) -> dict:
-        from urllib.parse import urlencode
-        ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        res = {"page_url": page_url, "step1_page": {}, "step2_ajax": {}, "step3_embed": {}, "step4_m3u8": {}}
-
-        def _req(target: str, data: Optional[dict] = None, extra: Optional[dict] = None):
-            hdrs = {"User-Agent": ua, "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"}
-            if extra:
-                hdrs.update(extra)
-            body = urlencode(data).encode("utf-8") if data is not None else None
-            if body is not None:
-                hdrs["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-            r = urllib.request.Request(target, data=body, headers=hdrs, method="POST" if body is not None else "GET")
-            try:
-                with urllib.request.urlopen(r, timeout=10) as resp:
-                    return resp.status, resp.read(200000).decode("utf-8", errors="ignore"), ""
-            except urllib.error.HTTPError as e:
-                raw = ""
-                try:
-                    raw = e.read(2000).decode("utf-8", errors="ignore")
-                except Exception:
-                    pass
-                return e.code, raw, str(e)
-            except Exception as e:
-                return 0, "", str(e)
-
-        p = urlparse(page_url)
-        if p.scheme not in ("http", "https") or not p.netloc:
-            res["error"] = "Invalid URL"
-            return res
-        base = f"{p.scheme}://{p.netloc}"
-
-        code1, html1, err1 = _req(page_url)
-        is_cf = ("just a moment" in html1.lower()) or ("cf-challenge" in html1.lower()) or ("attention required" in html1.lower())
-        opts = []
-        for m in re.finditer(r"<li[^>]*dooplay_player_option[^>]*>(.*?)</li>", html1, re.IGNORECASE | re.DOTALL):
-            tag = m.group(0)
-            label = re.sub(r"<[^>]+>", "", m.group(1)).strip()[:30]
-            dp = re.search(r"data-post=['\"](\d+)['\"]", tag)
-            dn = re.search(r"data-nume=['\"](\d+)['\"]", tag)
-            dt = re.search(r"data-type=['\"]([^'\"]+)['\"]", tag)
-            if dp and dn:
-                opts.append({"post": dp.group(1), "nume": dn.group(1), "type": dt.group(1) if dt else "movie", "label": label})
-
-        res["step1_page"] = {
-            "status": code1,
-            "cloudflare_block": is_cf,
-            "options_found": opts,
-            "error": err1[:120],
-            "sample": html1[:250] if (code1 != 200 or not opts) else "ok",
-        }
-        if code1 != 200 or not opts or is_cf:
-            return res
-
-        first = opts[0]
-        ajax_url = f"{base}/wp-admin/admin-ajax.php"
-        ajax_data = {"action": "doo_player_ajax", "post": first["post"], "nume": first["nume"], "type": first["type"]}
-        code2, body2, err2 = _req(ajax_url, data=ajax_data, extra={"Referer": page_url, "Origin": base, "X-Requested-With": "XMLHttpRequest"})
-        embed_url = ""
-        try:
-            embed_url = str(json.loads(body2).get("embed_url") or "")
-        except Exception:
-            m2 = re.search(r'"embed_url"\s*:\s*"([^"]+)"', body2)
-            if m2:
-                embed_url = m2.group(1).replace("\\/", "/")
-        if embed_url.startswith("//"):
-            embed_url = "https:" + embed_url
-
-        res["step2_ajax"] = {
-            "status": code2,
-            "embed_url": embed_url[:200],
-            "error": err2[:120],
-            "sample": body2[:250] if not embed_url else "ok",
-        }
-        if not embed_url:
-            return res
-
-        code3, html3, err3 = _req(embed_url, extra={"Referer": page_url})
-        m3u8 = ""
-        for pat in (r'["\'](https?://[^"\']+\.m3u8[^"\']*)["\']', r'["\'](https?://[^"\']+\.mpd[^"\']*)["\']'):
-            m3 = re.search(pat, html3)
-            if m3:
-                m3u8 = m3.group(1)
-                break
-        res["step3_embed"] = {
-            "status": code3,
-            "stream_url": m3u8[:250],
-            "error": err3[:120],
-            "sample": html3[:300] if not m3u8 else "ok",
-        }
-        if not m3u8:
-            return res
-
-        ep = urlparse(embed_url)
-        embed_ref = f"{ep.scheme}://{ep.netloc}/" if ep.netloc else f"{base}/"
-        used_ref = f"{base}/"
-        code4, body4, err4 = _req(m3u8, extra={"Referer": used_ref})
-        if code4 == 403 and embed_ref != used_ref:
-            code4, body4, err4 = _req(m3u8, extra={"Referer": embed_ref})
-            used_ref = embed_ref
-        res["step4_m3u8"] = {
-            "status": code4,
-            "referer_used": used_ref,
-            "is_playlist": "#EXTM3U" in body4,
-            "error": err4[:120],
-            "sample": body4[:250],
-        }
-        return res
-
-    return await asyncio.to_thread(_run, url)
