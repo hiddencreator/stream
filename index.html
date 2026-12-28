@@ -585,7 +585,6 @@
       text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
     }
 
-    /* Smooth Netflix/YouTube Double-Tap Skip Overlay (<< -15s / >> +15s) */
     .seek-flash {
       position: absolute;
       top: 50%;
@@ -2038,7 +2037,7 @@
     /* Continuous Accelerating Scrub Engine State */
     let isScrubbing = false;
     let scrubDirty = false;
-    let scrubState = "idle"; // "idle" | "holding" | "decelerating"
+    let scrubState = "idle";
     let scrubDir = 1;
     let scrubPreviewSec = 0;
     let scrubVelocity = 0;
@@ -2098,6 +2097,16 @@
       bootSplashText.textContent = initDefMode === "live"
         ? "Opening Live TV..."
         : (initDefMode === "yplay" ? "Opening YPlay..." : "Opening...");
+    }
+
+    function resolveChannelPlayUrl(ch) {
+      if (!ch) return "";
+      if (ch.is_dynamic || (ch.resolver && typeof ch.resolver === "object")) {
+        return `${DIRECT_STREAM_URL}/api/proxy/${ch.num}.m3u8`;
+      }
+      const p = String(ch.play_url || "").trim();
+      if (p.startsWith("/")) return `${DIRECT_STREAM_URL}${p}`;
+      return p || String(ch.url || "");
     }
 
     function isPlayerBuffering() {
@@ -3925,7 +3934,10 @@
       if (liveStage === 0 && video.canPlayType("application/vnd.apple.mpegurl")) {
         liveStage = 1;
         if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (_) {} hls = null; }
-        liveAvailableHeights = []; liveAudioOptions = []; video.src = ch.url; video.load(); if (autoPlay) safePlayVideo();
+        liveAvailableHeights = []; liveAudioOptions = [];
+        video.src = resolveChannelPlayUrl(ch);
+        video.load();
+        if (autoPlay) safePlayVideo();
         return;
       }
       await reportAndHandleChannelFailure(ch);
@@ -3939,7 +3951,7 @@
       const curIdx = online.findIndex((c) => Number(c.num) === Number(activeChannelNum));
       const nextCh = online[((curIdx >= 0 ? curIdx : 0) + step + online.length) % online.length];
       playSessionId++; isZapping = true; activeChannelNum = Number(nextCh.num);
-      activeChannelStreamSig = `${nextCh.url}|${nextCh.kid || ""}|${nextCh.key || ""}`;
+      activeChannelStreamSig = `${nextCh.is_dynamic ? "dyn" : nextCh.url}|${nextCh.kid || ""}|${nextCh.key || ""}`;
       dishNum.textContent = fmtChNum(nextCh.num); dishName.textContent = nextCh.name;
       liveAvailableHeights = []; liveAudioOptions = []; syncPortraitMeta(); updateDrawerActiveStates();
       cleanupPlayers(); showHud(lastHudFocusEl, 4200); showLoading(true);
@@ -3954,8 +3966,10 @@
       await cleanupPlayers();
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
+      const streamUrl = resolveChannelPlayUrl(ch);
       if (resetErrorFlag) channelErrorReported = false;
-      activeChannelNum = Number(ch.num); activeChannelStreamSig = `${ch.url}|${ch.kid || ""}|${ch.key || ""}`;
+      activeChannelNum = Number(ch.num);
+      activeChannelStreamSig = `${ch.is_dynamic ? "dyn" : ch.url}|${ch.kid || ""}|${ch.key || ""}`;
       activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = "";
       forceAudioTranscode = false; forceSafeAudio = false; vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = "";
       dishNum.textContent = fmtChNum(ch.num); dishName.textContent = ch.name;
@@ -3976,7 +3990,7 @@
         }
       }, 12000);
 
-      const urlLower = String(ch.url || "").toLowerCase();
+      const urlLower = String(streamUrl || "").toLowerCase();
       const isDash = ch.type === "dash" || ch.type === "dash-clearkey" || urlLower.includes(".mpd");
       if (isDash && window.shaka && shaka.Player.isBrowserSupported()) {
         shakaPlayer = new shaka.Player(); await shakaPlayer.attach(video);
@@ -3988,7 +4002,7 @@
           if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session);
         });
         try {
-          await shakaPlayer.load(ch.url);
+          await shakaPlayer.load(streamUrl);
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(shakaPlayer.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
@@ -4001,8 +4015,8 @@
         } catch (_) { if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session); }
         return;
       }
-      if (urlLower.includes(".m3u8")) startHlsUrl(ch.url, ch, autoPlay, session);
-      else { video.src = ch.url; video.load(); if (autoPlay) safePlayVideo(); }
+      if (urlLower.includes(".m3u8")) startHlsUrl(streamUrl, ch, autoPlay, session);
+      else { video.src = streamUrl; video.load(); if (autoPlay) safePlayVideo(); }
     }
 
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
@@ -4422,7 +4436,7 @@
         const data = await res.json();
         if (data && typeof data.stopped === "boolean") await applySystemStopped(data.stopped);
         const nextList = Array.isArray(data.channels) ? data.channels : [];
-        const sig = JSON.stringify(nextList.map((c) => [c.num, c.name, c.url, c.logo, c.status, c.kid || "", c.key || ""]));
+        const sig = JSON.stringify(nextList.map((c) => [c.num, c.name, c.is_dynamic ? "dyn" : c.url, c.logo, c.status, c.kid || "", c.key || ""]));
         if (sig !== channelsSig) {
           const prevFocusedNum = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "live" && document.activeElement?.dataset?.num !== undefined) ? Number(document.activeElement.dataset.num) : -1;
           channelsSig = sig; allChannels = nextList; renderLiveListPane(); updateLaunchCounts();
@@ -4435,7 +4449,7 @@
               else { await cleanupPlayers(); showSimpleError("Live TV Temporarily Unavailable", "All configured channels are currently offline. Live TV will resume automatically as soon as a stream recovers.", "Check Now", "live_retry"); }
             } else {
               dishNum.textContent = fmtChNum(curCh.num); dishName.textContent = curCh.name; syncPortraitMeta();
-              const nextSig = `${curCh.url}|${curCh.kid || ""}|${curCh.key || ""}`;
+              const nextSig = `${curCh.is_dynamic ? "dyn" : curCh.url}|${curCh.kid || ""}|${curCh.key || ""}`;
               if (activeChannelStreamSig && nextSig !== activeChannelStreamSig) playChannel(curCh, true, true);
             }
           }
