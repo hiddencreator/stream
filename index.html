@@ -3886,7 +3886,14 @@
       return `${base}/api/proxy/stream?url=${encodeURIComponent(u)}`;
     }
 
+    function buildLiveProxyUrl(rawUrl, useWorker = false) {
+      if (!rawUrl || String(rawUrl).includes("/api/proxy/stream?url=")) return rawUrl;
+      const base = useWorker ? WORKER_URL : (DIRECT_STREAM_URL || WORKER_URL);
+      return `${base}/api/proxy/stream?url=${encodeURIComponent(rawUrl)}`;
+    }
+
     function startHlsUrl(url, ch, autoPlay, session) {
+
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
       if (hls) { hls.destroy(); hls = null; }
       if (window.Hls && window.Hls.isSupported()) {
@@ -3919,7 +3926,7 @@
           handleLiveFallback(ch, autoPlay, session);
         });
       } else {
-        liveAvailableHeights = []; liveAudioOptions = []; video.src = url; video.load(); if (autoPlay) safePlayVideo();
+             liveAvailableHeights = []; liveAudioOptions = []; video.src = buildLiveProxyUrl(ch.url, false); video.load(); if (autoPlay) safePlayVideo();
       }
     }
 
@@ -4000,7 +4007,8 @@
           if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session);
         });
         try {
-          await shakaPlayer.load(proxiedUrl);
+  await shakaPlayer.load(buildLiveProxyUrl(proxiedUrl, false));
+
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(shakaPlayer.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
@@ -4013,8 +4021,9 @@
         } catch (_) { if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session); }
         return;
       }
-      if (urlLower.includes(".m3u8")) startHlsUrl(proxiedUrl, ch, autoPlay, session);
-      else { video.src = proxiedUrl; video.load(); if (autoPlay) safePlayVideo(); }
+            if (urlLower.includes(".m3u8")) startHlsUrl(buildLiveProxyUrl(ch.url, false), ch, autoPlay, session);
+      else { video.src = buildLiveProxyUrl(ch.url, false); video.load(); if (autoPlay) safePlayVideo(); }
+
     }
 
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
