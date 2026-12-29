@@ -9,7 +9,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import struct
 import subprocess
 import threading
@@ -67,7 +66,7 @@ SESSION_FILE = DATA_DIR / "ystream_bot"
 
 
 def detect_mem_cache_blocks() -> int:
-    """Size hot RAM LRU cache safely from VM RAM."""
+    """Auto-size hot RAM LRU cache safely from VM RAM."""
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemTotal:"):
@@ -83,12 +82,12 @@ def detect_mem_cache_blocks() -> int:
 
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
-CHUNK_SIZE = 1024 * 1024          # 1 MiB block
-HTTP_READ_SIZE = 131072           # 128 KiB batch read
-HTTP_QUEUE_MAX = 32               # ~4 MiB HTTP proxy buffer
-FFMPEG_READ_SIZE = 65536          # 64 KiB pipe read
-MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB SSD cache cap
-MIN_FREE_DISK_BYTES = 400 * 1024 * 1024          # Keep >= 400 MB free on disk
+CHUNK_SIZE = 1024 * 1024
+HTTP_READ_SIZE = 131072
+HTTP_QUEUE_MAX = 32
+FFMPEG_READ_SIZE = 65536
+MAX_CACHE_BYTES = int(1.5 * 1024 * 1024 * 1024)
+MIN_FREE_DISK_BYTES = 400 * 1024 * 1024
 MAX_MEM_BLOCKS = detect_mem_cache_blocks()
 MAX_CONCURRENT_TRANSMISSIONS = 6
 MAX_TG_STORE_BYTES = 2000 * 1024 * 1024
@@ -916,83 +915,52 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton("🔄 Refresh", callback_data="dev:refresh")],
     ])
 # === PASTE PART 2 RIGHT BELOW THIS LINE ===
-# =============================================================================
-# /api/proxy/stream — GENERIC HLS/DASH PROXY (HEADERS + REWRITE + SSRF GUARD)
-# =============================================================================
-_PROXY_PREFIX = "/api/proxy/stream?url="
-_SKIP_URI_SCHEMES = ("data:", "blob:", "skd:", "urn:", "#")
-_DASH_TMPL_RE = re.compile(
-    r"\$(?:RepresentationID|Number|Bandwidth|Time|SubNumber)(?:%0?\d+d)?\$|\$\$"
-)
+_DASH_TOKEN_RE = re.compile(r"\$\$|\$(?:RepresentationID|Number|Bandwidth|Time)(?:%[0-9]*d)?\$")
+_SKIP_SCHEME_PREFIXES = ("data:", "skd:", "urn:", "about:", "blob:", "javascript:", "/api/proxy/stream")
 _MPD_TOKEN_RE = re.compile(
-    r"(?P<baseurl><BaseURL\b[^>]*>(?P<bval>[^<]+)</BaseURL>)"
-    r"|(?P<openclose><(?P<slash>/?)(?P<tname>MPD|Period|AdaptationSet|Representation)\b(?P<tattrs>[^>]*)>)"
-    r'|(?P<attr>\b(?P<aname>media|initialization|sourceURL|href)=(?P<aq>["\'])(?P<aval>[^"\']+)(?P=aq))',
-    re.IGNORECASE,
+    r"(<BaseURL(?:\s[^>]*)?>)(.*?)(</BaseURL>)|"
+    r"(</?(?:MPD|Period|AdaptationSet|Representation|SegmentTemplate|SegmentList|SegmentURL|SegmentBase|Initialization)\b[^>]*>)",
+    re.IGNORECASE | re.DOTALL,
 )
+_MPD_ATTR_RE = re.compile(r'\b(media|initialization|sourceURL|xlink:href|href)=(["\'])([^"\']+)\2')
+_FILE_EXT_RE = re.compile(r"\.(?:mp4|m4v|m4a|m4s|webm|mkv|ts)(?:$|\?)", re.IGNORECASE)
+_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+_COOKIE_CACHE: dict[str, tuple[str, float]] = {}
+_COOKIE_TTL_SEC = 330.0  # ~5.5 min refresh window for dynamic tokens
 
 
-def _is_disallowed_ip(ip_obj) -> bool:
-    return bool(
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
+def _extract_hdnea_cookie(raw_url: str) -> str:
+    s = str(raw_url or "")
+    idx = s.rfind("__hdnea__=")
+    if idx < 0:
+        return ""
+    return s[idx:].split("&", 1)[0].strip()
 
 
-def _is_safe_upstream_url(raw_url: str, resolve_dns: bool = False) -> bool:
-    try:
-        parsed = urlparse(raw_url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        host = parsed.hostname.strip().lower().rstrip(".")
-        if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-            return False
-        try:
-            return not _is_disallowed_ip(ipaddress.ip_address(host))
-        except ValueError:
-            pass
-        if resolve_dns:
-            try:
-                infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-                for info in infos:
-                    addr = info[4][0]
-                    if _is_disallowed_ip(ipaddress.ip_address(addr)):
-                        return False
-            except socket.gaierror:
-                return True
-        return True
-    except Exception:
-        return False
-
-
-def _live_headers_for(url: str) -> dict:
+def _live_headers_for(url: str, cookie: str = "") -> dict:
     low = (url or "").lower()
-    ua_desktop = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    )
-    ua_android = (
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    )
-    h = {"User-Agent": ua_desktop, "Accept": "*/*", "Accept-Encoding": "identity"}
-    if "cloudfront.net" in low:
+    ua_desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ua_android = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    ua_jio = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36"
+    ua_sunnxt = "Mozilla/5.0 (Linux; Android 13; SunNXT) AppleWebKit/537.36"
+    ua_tivimate = "TiviMate/5.1.0 (Linux; Android 11)"
+
+    h = {"User-Agent": ua_desktop, "Accept": "*/*"}
+    if "jio.com" in low or "jiotv" in low:
+        h["User-Agent"] = ua_jio
+    elif "sunnxt.com" in low:
+        h["User-Agent"] = ua_sunnxt
+        h["Origin"] = "https://www.sunnxt.com"
+        h["Referer"] = "https://www.sunnxt.com/"
+    elif "cloudfront.net" in low:
         h["User-Agent"] = ua_android
         h["Origin"] = "https://www.hotstar.com"
         h["Referer"] = "https://www.hotstar.com/"
     elif "akamaized.net" in low or "akamai" in low:
         h["Origin"] = "https://www.hotstar.com"
         h["Referer"] = "https://www.hotstar.com/"
-    elif (
-        "tangotv.in" in low
-        or "wmncdn.net" in low
-        or "pishow.tv" in low
-        or "yuppcdn.net" in low
-    ):
+    elif any(k in low for k in ("tangotv.in", "wmncdn.net", "pishow.tv", "yuppcdn.net")):
         h["User-Agent"] = ua_android
     elif "rajtv.tv" in low:
         h["Referer"] = "https://livestream.rajtv.tv/"
@@ -1001,150 +969,269 @@ def _live_headers_for(url: str) -> dict:
         h["User-Agent"] = ua_android
         h["Origin"] = "https://login.bheem.tv"
         h["Referer"] = "https://login.bheem.tv/"
-    elif "sunnxt.com" in low:
-        h["User-Agent"] = ua_android
-        h["Origin"] = "https://www.sunnxt.com"
-        h["Referer"] = "https://www.sunnxt.com/"
+    elif ".mpd" in low:
+        h["User-Agent"] = ua_tivimate
+
+    eff_cookie = (cookie or "").strip() or _extract_hdnea_cookie(url)
+    if not eff_cookie:
+        host = (urlparse(url).hostname or "").lower()
+        cached = _COOKIE_CACHE.get(host)
+        if cached and (time.monotonic() - cached[1]) < _COOKIE_TTL_SEC:
+            eff_cookie = cached[0]
+    if eff_cookie:
+        h["Cookie"] = eff_cookie
     return h
+
+
+def _is_safe_upstream_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host or host in ("localhost", "metadata.google.internal", "169.254.169.254"):
+            return False
+        if host.endswith((".localhost", ".local")):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if getattr(ip, "ipv4_mapped", None):
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
+                return False
+        except ValueError:
+            pass
+        return True
+    except Exception:
+        return False
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        abs_new = urljoin(req.full_url, newurl)
-        if not _is_safe_upstream_url(abs_new, resolve_dns=True):
-            raise urllib.error.HTTPError(abs_new, 403, "Disallowed redirect target", headers, fp)
-        new_method = "HEAD" if req.get_method() == "HEAD" else "GET"
-        new_headers = _live_headers_for(abs_new)
-        rng = req.get_header("Range")
-        if rng:
-            new_headers["Range"] = rng
-        return urllib.request.Request(
-            abs_new,
-            headers=new_headers,
-            origin_req_host=req.origin_req_host,
-            unverifiable=True,
-            method=new_method,
-        )
+        if not _is_safe_upstream_url(newurl):
+            raise urllib.error.HTTPError(newurl, 400, "Disallowed redirect target", headers, fp)
+        token = _extract_hdnea_cookie(newurl)
+        if token:
+            host = (urlparse(newurl).hostname or "").lower()
+            if host:
+                _COOKIE_CACHE[host] = (token, time.monotonic())
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
-
-
-def _wrap_proxy_url(abs_url: str, preserve_dash_tokens: bool = False) -> str:
-    if not preserve_dash_tokens:
-        return _PROXY_PREFIX + _urlquote(abs_url, safe="")
+def _wrap_proxy_url(raw_url: str, base_url: str, preserve_dash_tokens: bool = False, cookie: str = "") -> str:
+    clean = html.unescape((raw_url or "").strip())
+    if not clean or clean.lower().startswith(_SKIP_SCHEME_PREFIXES):
+        return raw_url
     tokens: list[str] = []
-
-    def _stash(m: re.Match) -> str:
-        idx = len(tokens)
-        tokens.append(m.group(0))
-        return f"__YSTPL{idx}__"
-
-    protected = _DASH_TMPL_RE.sub(_stash, abs_url)
-    quoted = _urlquote(protected, safe="")
-    for idx, tok in enumerate(tokens):
-        quoted = quoted.replace(f"__YSTPL{idx}__", tok)
-    return _PROXY_PREFIX + quoted
-
-
-def _should_skip_rewrite(uri: str) -> bool:
-    u = uri.strip()
-    return not u or u.lower().startswith(_SKIP_URI_SCHEMES) or _PROXY_PREFIX in u
+    if preserve_dash_tokens:
+        def _stash(m):
+            tokens.append(m.group(0))
+            return f"__YSTDASH{len(tokens) - 1}__"
+        clean = _DASH_TOKEN_RE.sub(_stash, clean)
+    abs_url = urljoin(base_url, clean)
+    if not abs_url.startswith(("http://", "https://")):
+        return raw_url
+    wrapped = "/api/proxy/stream?url=" + _urlquote(abs_url, safe="")
+    if cookie:
+        wrapped += "&cookie=" + _urlquote(cookie, safe="")
+    for i, tok in enumerate(tokens):
+        wrapped = wrapped.replace(f"__YSTDASH{i}__", tok)
+    return wrapped
 
 
-def _rewrite_mpd_manifest(text: str, base_url: str) -> str:
-    has_seg_elems = bool(
-        re.search(r"<(?:SegmentTemplate|SegmentList|SegmentURL)\b", text, re.IGNORECASE)
-    )
-    stack: list[list] = [["mpd", base_url, False]]
+def _rewrite_mpd(text: str, base_url: str, cookie: str = "") -> str:
+    has_templates = bool(re.search(r"<(?:SegmentTemplate|SegmentList|SegmentURL)\b", text, re.IGNORECASE))
+    scope_stack = [base_url]
+    out: list[str] = []
+    last = 0
 
-    def _rewrite_attr_val(raw_val: str, cur_base: str) -> str:
-        unesc = html.unescape(raw_val.strip())
-        if _should_skip_rewrite(unesc):
-            return raw_val
-        return _wrap_proxy_url(urljoin(cur_base, unesc), preserve_dash_tokens=True)
+    for m in _MPD_TOKEN_RE.finditer(text):
+        out.append(text[last:m.start()])
+        last = m.end()
 
-    def _repl(m: re.Match) -> str:
-        if m.group("baseurl"):
-            bval = html.unescape(m.group("bval").strip())
-            if _should_skip_rewrite(bval):
-                return m.group(0)
-            resolved = urljoin(stack[-1][1], bval)
-            scope = stack[-1][0]
-            if resolved.endswith("/") or (has_seg_elems and scope != "representation"):
-                if not stack[-1][2]:
-                    stack[-1][1] = resolved
-                    stack[-1][2] = True
-                return ""
-            return f"<BaseURL>{_wrap_proxy_url(resolved, preserve_dash_tokens=True)}</BaseURL>"
+        if m.group(1) is not None:
+            open_tag, inner, close_tag = m.group(1), m.group(2), m.group(3)
+            raw_base = html.unescape(inner.strip())
+            if not raw_base:
+                continue
+            resolved = urljoin(scope_stack[-1], raw_base)
+            if _FILE_EXT_RE.search(raw_base) or not has_templates:
+                wrapped_raw = _wrap_proxy_url(raw_base, scope_stack[-1], preserve_dash_tokens=True, cookie=cookie)
+                wrapped = html.escape(html.unescape(wrapped_raw), quote=False)
+                out.append(f"{open_tag}{wrapped}{close_tag}")
+            elif resolved.startswith(("http://", "https://")):
+                scope_stack[-1] = resolved
+            continue
 
-        if m.group("openclose"):
-            slash = m.group("slash")
-            tname = m.group("tname").lower()
-            tattrs = m.group("tattrs") or ""
-            if slash:
-                for i in range(len(stack) - 1, 0, -1):
-                    if stack[i][0] == tname:
-                        del stack[i:]
-                        break
-                return m.group(0)
-            cur_base = stack[-1][1]
-            new_attrs = re.sub(
-                r'\b(media|initialization|sourceURL|href)=(["\'])([^"\']+)\2',
-                lambda am: f'{am.group(1)}={am.group(2)}{_rewrite_attr_val(am.group(3), cur_base)}{am.group(2)}',
-                tattrs,
-                flags=re.IGNORECASE,
-            )
-            is_self_closing = tattrs.rstrip().endswith("/")
-            if not is_self_closing and not (tname == "mpd" and len(stack) == 1):
-                stack.append([tname, cur_base, False])
-            return f"<{m.group('tname')}{new_attrs}>"
+        tag = m.group(4)
+        is_close = tag.startswith("</")
+        is_self_close = tag.rstrip().endswith("/>")
+        tag_name_m = re.match(r"</?([A-Za-z0-9:_-]+)", tag)
+        tag_name = tag_name_m.group(1).lower() if tag_name_m else ""
 
-        aname, aq, aval = m.group("aname"), m.group("aq"), m.group("aval")
-        return f"{aname}={aq}{_rewrite_attr_val(aval, stack[-1][1])}{aq}"
+        if tag_name in ("mpd", "period", "adaptationset", "representation"):
+            if is_close:
+                if len(scope_stack) > 1:
+                    scope_stack.pop()
+                out.append(tag)
+                continue
+            cur_base = scope_stack[-1]
+            out.append(_MPD_ATTR_RE.sub(
+                lambda am, cb=cur_base: (
+                    f'{am.group(1)}={am.group(2)}'
+                    f'{html.escape(html.unescape(_wrap_proxy_url(am.group(3), cb, preserve_dash_tokens=True, cookie=cookie)), quote=False)}'
+                    f'{am.group(2)}'
+                ),
+                tag,
+            ))
+            if not is_self_close:
+                scope_stack.append(cur_base)
+            continue
 
-    return _MPD_TOKEN_RE.sub(_repl, text)
+        if not is_close:
+            cur_base = scope_stack[-1]
+            out.append(_MPD_ATTR_RE.sub(
+                lambda am, cb=cur_base: (
+                    f'{am.group(1)}={am.group(2)}'
+                    f'{html.escape(html.unescape(_wrap_proxy_url(am.group(3), cb, preserve_dash_tokens=True, cookie=cookie)), quote=False)}'
+                    f'{am.group(2)}'
+                ),
+                tag,
+            ))
+        else:
+            out.append(tag)
+
+    out.append(text[last:])
+    return "".join(out)
 
 
-def _rewrite_hls_manifest(text: str, base_url: str) -> str:
+def _proxy_rewrite_manifest(text: str, base_url: str, cookie: str = "") -> str:
+    if re.search(r"<MPD\b", text, re.IGNORECASE):
+        return _rewrite_mpd(text, base_url, cookie=cookie)
     out_lines: list[str] = []
-
-    def _repl_uri(m: re.Match) -> str:
-        raw_uri = m.group(1)
-        if _should_skip_rewrite(raw_uri):
-            return m.group(0)
-        try:
-            return f'URI="{_wrap_proxy_url(urljoin(base_url, raw_uri))}"'
-        except Exception:
-            return m.group(0)
-
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             out_lines.append(raw)
-        elif line.startswith("#"):
-            out_lines.append(re.sub(r'URI="([^"]+)"', _repl_uri, line))
-        elif _should_skip_rewrite(line):
-            out_lines.append(line)
+            continue
+        if line.startswith("#"):
+            out_lines.append(re.sub(
+                r'URI="([^"]+)"',
+                lambda m: f'URI="{_wrap_proxy_url(m.group(1), base_url, preserve_dash_tokens=False, cookie=cookie)}"',
+                line,
+            ))
         else:
-            try:
-                out_lines.append(_wrap_proxy_url(urljoin(base_url, line)))
-            except Exception:
-                out_lines.append(line)
+            out_lines.append(_wrap_proxy_url(line, base_url, preserve_dash_tokens=False, cookie=cookie))
     return "\n".join(out_lines)
 
 
-def _proxy_rewrite_manifest(text: str, base_url: str) -> str:
-    if re.search(r"<MPD[\s>]", text, re.IGNORECASE):
-        return _rewrite_mpd_manifest(text, base_url)
-    return _rewrite_hls_manifest(text, base_url)
+@app.api_route("/api/proxy/stream", methods=["GET", "HEAD"])
+async def api_proxy_stream(request: Request, url: str = "", cookie: str = ""):
+    if SYSTEM_STOPPED:
+        raise HTTPException(status_code=503, detail="System shutdown")
+    if not url or not _is_safe_upstream_url(url):
+        raise HTTPException(status_code=400, detail="Missing or disallowed url")
 
+    eff_cookie = (cookie or "").strip() or str(request.headers.get("x-stream-cookie") or "").strip()
+    req_headers = _live_headers_for(url, cookie=eff_cookie)
+    if request.headers.get("range"):
+        req_headers["Range"] = request.headers["range"]
+    req = urllib.request.Request(url, headers=req_headers, method=request.method)
 
-def _open_upstream_sync(url: str, headers: dict, method: str):
-    if not _is_safe_upstream_url(url, resolve_dns=True):
-        raise PermissionError("Disallowed target URL")
-    req = urllib.request.Request(url, headers=headers, method=method)
-    return _SAFE_OPENER.open(req, timeout=15)
+    def _open_sync():
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
+        resp = opener.open(req, timeout=15)
+        final_u = resp.geturl() or url
+        ctype_raw = str(resp.headers.get("Content-Type") or "").lower()
+        code_val = int(getattr(resp, "status", 200))
+        hdr_copy = {
+            h: resp.headers.get(h)
+            for h in ("Content-Length", "Content-Range", "Accept-Ranges")
+            if resp.headers.get(h)
+        }
+        enc = str(resp.headers.get("Content-Encoding") or "").lower()
+        extracted_tok = _extract_hdnea_cookie(final_u) or eff_cookie
+        if extracted_tok:
+            f_host = (urlparse(final_u).hostname or "").lower()
+            if f_host:
+                _COOKIE_CACHE[f_host] = (extracted_tok, time.monotonic())
+
+        if request.method == "HEAD":
+            try: resp.close()
+            except Exception: pass
+            return ("head", code_val, final_u, ctype_raw, hdr_copy, None, None, extracted_tok)
+
+        low_path = urlparse(final_u).path.lower()
+        is_manifest_hint = (
+            "mpegurl" in ctype_raw
+            or "dash+xml" in ctype_raw
+            or low_path.endswith(".m3u8")
+            or low_path.endswith(".mpd")
+        )
+        if is_manifest_hint:
+            try:
+                raw_bytes = resp.read(_MAX_MANIFEST_BYTES)
+            finally:
+                try: resp.close()
+                except Exception: pass
+            if enc == "gzip":
+                try: raw_bytes = gzip.decompress(raw_bytes)
+                except Exception: pass
+            text = raw_bytes.decode("utf-8", errors="ignore").lstrip("\ufeff")
+            return ("manifest", code_val, final_u, ctype_raw, hdr_copy, text, None, extracted_tok)
+
+        return ("stream", code_val, final_u, ctype_raw, hdr_copy, None, resp, extracted_tok)
+
+    try:
+        kind, code, final_url, ctype, fwd_headers, manifest_text, resp_obj, active_tok = await asyncio.to_thread(_open_sync)
+    except urllib.error.HTTPError as e:
+        code_err, reason_err = e.code, e.reason
+        try: e.close()
+        except Exception: pass
+        raise HTTPException(status_code=code_err, detail=f"Upstream {code_err}: {reason_err}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream error: {exc}")
+
+    cors_headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+        "Cache-Control": "no-cache",
+    }
+
+    if kind == "head":
+        return Response(status_code=code, headers={"Content-Type": ctype or "application/octet-stream", **cors_headers, **fwd_headers})
+
+    if kind == "manifest":
+        rewritten = _proxy_rewrite_manifest(manifest_text or "", final_url, cookie=active_tok)
+        low_final_path = urlparse(final_url).path.lower()
+        lead = (manifest_text or "").lstrip()[:256]
+        out_ctype = (
+            "application/vnd.apple.mpegurl"
+            if ("#EXTM3U" in lead or (low_final_path.endswith(".m3u8") and "<MPD" not in lead.upper()))
+            else "application/dash+xml"
+        )
+        return Response(content=rewritten, media_type=out_ctype, headers=cors_headers)
+
+    async def stream_gen():
+        last_disc = time.monotonic()
+        try:
+            while True:
+                if SYSTEM_STOPPED:
+                    break
+                now_m = time.monotonic()
+                if (now_m - last_disc) >= 0.2:
+                    last_disc = now_m
+                    if await request.is_disconnected():
+                        break
+                chunk = await asyncio.to_thread(resp_obj.read, HTTP_READ_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try: resp_obj.close()
+            except Exception: pass
+
+    return StreamingResponse(stream_gen(), status_code=code, media_type=ctype or "application/octet-stream", headers={**cors_headers, **fwd_headers})
 
 
 # =============================================================================
@@ -1159,34 +1246,22 @@ def get_channels_sorted() -> list[dict]:
 
 def fetch_url_text_sync(url: str, timeout: int = 4) -> tuple[int, str]:
     req = urllib.request.Request(url, headers=_live_headers_for(url))
-    with _SAFE_OPENER.open(req, timeout=timeout) as resp:
-        raw = resp.read(6144)
-        if "gzip" in str(resp.headers.get("Content-Encoding") or "").lower():
-            try:
-                raw = gzip.decompress(raw)
-            except Exception:
-                pass
-        return getattr(resp, "status", 200), raw.decode("utf-8", errors="ignore")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return getattr(resp, "status", 200), resp.read(6144).decode("utf-8", errors="ignore")
 
 
 def verify_playable_with_ffprobe_sync(url: str, timeout: int = 5) -> bool:
     try:
-        lh = _live_headers_for(url)
-        hdr_lines = "".join(
-            f"{k}: {v}\r\n"
-            for k, v in lh.items()
-            if k.lower() not in ("user-agent", "accept-encoding")
-        )
-        cmd = ["ffprobe", "-v", "error", "-user_agent", lh.get("User-Agent", "")]
-        if hdr_lines:
-            cmd.extend(["-headers", hdr_lines])
+        hdrs = _live_headers_for(url)
+        extra_hdr = "".join(f"{k}: {v}\r\n" for k, v in hdrs.items() if k.lower() != "user-agent")
+        cmd = ["ffprobe", "-v", "error", "-user_agent", hdrs["User-Agent"]]
+        if extra_hdr:
+            cmd.extend(["-headers", extra_hdr])
         cmd.extend([
             "-rw_timeout", "3500000", "-analyzeduration", "2000000", "-probesize", "1000000",
             "-show_entries", "stream=codec_type", "-of", "json", url,
         ])
-        streams = json.loads(
-            subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)
-        ).get("streams") or []
+        streams = json.loads(subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)).get("streams") or []
         return any(isinstance(s, dict) and s.get("codec_type") in ("video", "audio") for s in streams)
     except Exception:
         return False
@@ -1822,8 +1897,7 @@ async def cache_span(item: dict, start_block: int, count: int, total_size: int):
     if all(block_path(item_id, b).exists() for b in range(start_b, end_blk)):
         return
     msg = await get_tg_message(item)
-    blk_idx = start_b
-    blk_acc = bytearray()
+    blk_idx, blk_acc = start_b, bytearray()
     async for chunk in tg_client.stream_media(msg, offset=start_b):
         if ACTIVE_STREAMS_COUNT > 0 or SYSTEM_STOPPED:
             break
@@ -2671,118 +2745,6 @@ async def api_channel_report_error(num: int):
     return {"ok": True, "num": num, "status": "offline"}
 
 
-@app.api_route("/api/proxy/stream", methods=["GET", "HEAD"])
-async def api_proxy_stream(request: Request, url: str = ""):
-    if SYSTEM_STOPPED:
-        raise HTTPException(status_code=503, detail="System shutdown")
-    if not url or not _is_safe_upstream_url(url, resolve_dns=False):
-        raise HTTPException(status_code=400, detail="Missing or disallowed url")
-
-    headers = _live_headers_for(url)
-    req_path_low = urlparse(url).path.lower()
-    if request.headers.get("range") and not req_path_low.endswith((".m3u8", ".mpd")):
-        headers["Range"] = request.headers["range"]
-
-    cors_headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
-    }
-
-    try:
-        resp = await asyncio.to_thread(
-            _open_upstream_sync, url, headers, "HEAD" if request.method == "HEAD" else "GET"
-        )
-    except PermissionError:
-        raise HTTPException(status_code=403, detail="Disallowed target URL")
-    except urllib.error.HTTPError as e:
-        err_code, err_reason = e.code, e.reason
-        try: e.close()
-        except Exception: pass
-        raise HTTPException(status_code=err_code, detail=f"Upstream {err_code}: {err_reason}")
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Upstream error: {exc}")
-
-    final_url = resp.geturl() or url
-    if not _is_safe_upstream_url(final_url, resolve_dns=False):
-        try: resp.close()
-        except Exception: pass
-        raise HTTPException(status_code=403, detail="Disallowed redirect target")
-
-    ctype = str(resp.headers.get("Content-Type") or "").lower()
-    enc = str(resp.headers.get("Content-Encoding") or "").lower()
-    code = getattr(resp, "status", 200)
-
-    if request.method == "HEAD":
-        out_headers = {
-            **cors_headers,
-            "Content-Type": ctype or "application/octet-stream",
-            "Cache-Control": "no-cache",
-        }
-        for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
-            if resp.headers.get(h):
-                out_headers[h] = resp.headers[h]
-        try: resp.close()
-        except Exception: pass
-        return Response(status_code=code, headers=out_headers)
-
-    path_low = urlparse(final_url).path.lower()
-    is_manifest = (
-        "mpegurl" in ctype
-        or "dash+xml" in ctype
-        or path_low.endswith(".m3u8")
-        or path_low.endswith(".mpd")
-    )
-
-    if is_manifest:
-        try:
-            raw_bytes = await asyncio.to_thread(resp.read, 4 * 1024 * 1024)
-        finally:
-            try: resp.close()
-            except Exception: pass
-        if "gzip" in enc:
-            try: raw_bytes = gzip.decompress(raw_bytes)
-            except Exception: pass
-        body = raw_bytes.decode("utf-8", errors="ignore").lstrip("\ufeff")
-        rewritten = _proxy_rewrite_manifest(body, final_url)
-        if re.search(r"<MPD[\s>]", rewritten, re.IGNORECASE):
-            out_ctype = "application/dash+xml"
-        elif "#EXTM3U" in rewritten:
-            out_ctype = "application/vnd.apple.mpegurl"
-        else:
-            out_ctype = ctype or "text/plain"
-        return Response(
-            content=rewritten,
-            status_code=code,
-            media_type=out_ctype,
-            headers={**cors_headers, "Cache-Control": "no-cache"},
-        )
-
-    out_headers = {**cors_headers, "Cache-Control": "no-cache"}
-    for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
-        if resp.headers.get(h):
-            out_headers[h] = resp.headers[h]
-
-    async def stream_gen():
-        try:
-            while True:
-                if SYSTEM_STOPPED or await request.is_disconnected():
-                    break
-                chunk = await asyncio.to_thread(resp.read, 131072)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            try: resp.close()
-            except Exception: pass
-
-    return StreamingResponse(
-        stream_gen(),
-        status_code=code,
-        media_type=ctype or "application/octet-stream",
-        headers=out_headers,
-    )
-
-
 @app.get("/api/yplay/library")
 async def yplay_library(device_id: str = ""):
     clean_did = re.sub(r"[^a-zA-Z0-9_-]", "", str(device_id or ""))[:64]
@@ -2891,7 +2853,6 @@ async def yplay_stream(item_ref: str, request: Request):
     item_id, source_type = item["id"], item.get("source_type", "telegram")
     mime = item.get("mime_type") or "video/mp4"
 
-    # 1. Direct HTTP/HTTPS Proxy (4 MiB queue + fast disconnect release)
     if source_type == "http":
         src_url = str(item.get("source_url") or "")
         total_size = int(item.get("file_size") or 0)
@@ -3029,7 +2990,6 @@ async def yplay_stream(item_ref: str, request: Request):
 
         return StreamingResponse(http_proxy_gen(), status_code=status_code, headers=headers, media_type=mime)
 
-    # 2. Telegram Media Stream — Clean Direct Continuous Loop + Full SSD & Zero-Copy RAM Cache
     msg = await get_tg_message(item)
     media = msg.video or msg.document or msg.animation
     total_size = int(getattr(media, "file_size", 0) or item.get("file_size") or 0)
