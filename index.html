@@ -3877,18 +3877,18 @@
       list.forEach((item, idx) => { const label = normLangName(item.lang, idx); if (!seen.has(label)) { seen.add(label); out.push({ id: item.id, label }); } });
       return out;
     }
-
-    function startHlsUrl(url, ch, autoPlay, session) {
-      if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
-      if (hls) { hls.destroy(); hls = null; }
-      if (window.Hls && window.Hls.isSupported()) {
-        hls = new Hls({
-          enableWorker: true, lowLatencyMode: false,
-          liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5,
-          maxBufferLength: 10, maxMaxBufferLength: 20, backBufferLength: 6,
-          maxBufferHole: 0.5, highBufferWatchdogPeriod: 1, startFragPrefetch: true
-        });
-        hls.loadSource(url); hls.attachMedia(video);
+function startHlsUrl(url, ch, autoPlay, session) {
+  if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
+  if (hls) { hls.destroy(); hls = null; }
+  try { url = new URL(url, window.location.origin).toString(); } catch (_) {}
+  if (window.Hls && window.Hls.isSupported()) {
+    hls = new Hls({
+      enableWorker: true, lowLatencyMode: false,
+      liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5,
+      maxBufferLength: 10, maxMaxBufferLength: 20, backBufferLength: 6,
+      maxBufferHole: 0.5, highBufferWatchdogPeriod: 1, startFragPrefetch: true
+    });
+    hls.loadSource(url); hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
@@ -3988,7 +3988,9 @@
           if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session);
         });
         try {
-          await shakaPlayer.load(ch.url);
+          let shakaUrl = ch.url;
+try { shakaUrl = new URL(shakaUrl, window.location.origin).toString(); } catch (_) {}
+await shakaPlayer.load(shakaUrl);
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(shakaPlayer.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
