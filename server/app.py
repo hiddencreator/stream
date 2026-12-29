@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote as _urlquote, unquote, urljoin, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -2416,10 +2416,17 @@ async def device_offline(request: Request, device_id: str = ""):
             pass
     return {"ok": await asyncio.to_thread(mark_device_offline_now, raw_id)}
 
-
 @app.get("/api/channels")
 async def api_channels():
-    return {"stopped": SYSTEM_STOPPED, "channels": get_channels_sorted()}
+    raw = get_channels_sorted()
+    proxied = []
+    for c in raw:
+        row = dict(c)
+        u = str(row.get("url") or "")
+        if u.startswith(("http://", "https://")) and "offline.ystream.local" not in u:
+            row["url"] = "/api/proxy/stream?url=" + _urlquote(u, safe="")
+        proxied.append(row)
+    return {"stopped": SYSTEM_STOPPED, "channels": proxied}
 
 
 @app.post("/api/channels/{num}/report_error")
@@ -2892,3 +2899,153 @@ async def yplay_play_stream(
                     active_play_procs.pop(dev_key, None)
 
     return StreamingResponse(remux_gen(), status_code=200, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+    
+    # =============================================================================
+# LIVE TV STREAM PROXY — fixes Access Denied (Referer/Origin/UA) + CORS
+# =============================================================================
+def _live_headers_for(url: str) -> dict:
+    low = (url or "").lower()
+    ua_desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ua_android = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    h = {"User-Agent": ua_desktop, "Accept": "*/*"}
+    if "cloudfront.net" in low:
+        h["User-Agent"] = ua_android
+        h["Origin"] = "https://www.hotstar.com"
+        h["Referer"] = "https://www.hotstar.com/"
+    elif "akamaized.net" in low or "akamai" in low:
+        h["Origin"] = "https://www.hotstar.com"
+        h["Referer"] = "https://www.hotstar.com/"
+    elif "tangotv.in" in low or "wmncdn.net" in low or "pishow.tv" in low or "yuppcdn.net" in low:
+        h["User-Agent"] = ua_android
+    elif "rajtv.tv" in low:
+        h["Referer"] = "https://livestream.rajtv.tv/"
+        h["Origin"] = "https://livestream.rajtv.tv"
+    elif "bheem.tv" in low:
+        h["User-Agent"] = ua_android
+        h["Origin"] = "https://login.bheem.tv"
+        h["Referer"] = "https://login.bheem.tv/"
+    elif "sunnxt.com" in low:
+        h["User-Agent"] = ua_android
+        h["Origin"] = "https://www.sunnxt.com"
+        h["Referer"] = "https://www.sunnxt.com/"
+    return h
+
+
+def _proxy_rewrite_manifest(text: str, base_url: str) -> str:
+    proxy_base = "/api/proxy/stream?url="
+
+    def _wrap(abs_url: str) -> str:
+        return proxy_base + _urlquote(abs_url, safe="")
+
+    out_lines = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            out_lines.append(raw)
+            continue
+        if line.startswith("#"):
+            def _repl(m):
+                try:
+                    return f'URI="{_wrap(urljoin(base_url, m.group(1)))}"'
+                except Exception:
+                    return m.group(0)
+            line = re.sub(r'URI="([^"]+)"', _repl, line)
+            out_lines.append(line)
+        else:
+            try:
+                out_lines.append(_wrap(urljoin(base_url, line)))
+            except Exception:
+                out_lines.append(line)
+    out = "\n".join(out_lines)
+
+    if "<MPD" in out:
+        def _repl_attr(m):
+            try:
+                return f'{m.group(1)}="{_wrap(urljoin(base_url, m.group(2)))}"'
+            except Exception:
+                return m.group(0)
+        out = re.sub(r'(media|initialization|sourceURL|href)="([^"]+)"', _repl_attr, out)
+        out = re.sub(
+            r"<BaseURL>([^<]+)</BaseURL>",
+            lambda m: f"<BaseURL>{_wrap(urljoin(base_url, m.group(1).strip()))}</BaseURL>",
+            out,
+        )
+    return out
+
+
+@app.api_route("/api/proxy/stream", methods=["GET", "HEAD"])
+async def api_proxy_stream(request: Request, url: str = ""):
+    if not url or not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Missing/invalid url")
+
+    headers = _live_headers_for(url)
+    if request.headers.get("range"):
+        headers["Range"] = request.headers["range"]
+
+    req = urllib.request.Request(
+        url,
+        headers=headers,
+        method="GET" if request.method == "GET" else "HEAD",
+    )
+    try:
+        resp = urllib.request.urlopen(req, timeout=15)
+    except urllib.error.HTTPError as e:
+        raise HTTPException(status_code=e.code, detail=f"Upstream {e.code}: {e.reason}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream error: {exc}")
+
+    final_url = resp.geturl() or url
+    ctype = str(resp.headers.get("Content-Type") or "").lower()
+    code = getattr(resp, "status", 200)
+
+    if request.method == "HEAD":
+        out_headers = {
+            "Content-Type": ctype or "application/octet-stream",
+            "Access-Control-Allow-Origin": "*",
+        }
+        for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
+            if resp.headers.get(h):
+                out_headers[h] = resp.headers[h]
+        return Response(status_code=code, headers=out_headers)
+
+    is_manifest = (
+        "mpegurl" in ctype
+        or "dash+xml" in ctype
+        or ".m3u8" in final_url.lower()
+        or ".mpd" in final_url.lower()
+    )
+
+    if is_manifest:
+        body = resp.read().decode("utf-8", errors="ignore").lstrip("\ufeff")
+        rewritten = _proxy_rewrite_manifest(body, final_url)
+        out_ctype = "application/vnd.apple.mpegurl" if ("#EXTM3U" in rewritten) else "application/dash+xml"
+        return Response(
+            content=rewritten,
+            media_type=out_ctype,
+            headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-cache"},
+        )
+
+    async def stream_gen():
+        try:
+            while True:
+                chunk = await asyncio.to_thread(resp.read, 131072)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    out_headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-cache"}
+    for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
+        if resp.headers.get(h):
+            out_headers[h] = resp.headers[h]
+
+    return StreamingResponse(
+        stream_gen(),
+        status_code=code,
+        media_type=ctype or "application/octet-stream",
+        headers=out_headers,
+    )
