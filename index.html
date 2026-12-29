@@ -3877,18 +3877,26 @@
       list.forEach((item, idx) => { const label = normLangName(item.lang, idx); if (!seen.has(label)) { seen.add(label); out.push({ id: item.id, label }); } });
       return out;
     }
-function startHlsUrl(url, ch, autoPlay, session) {
-  if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
-  if (hls) { hls.destroy(); hls = null; }
-  try { url = new URL(url, window.location.origin).toString(); } catch (_) {}
-  if (window.Hls && window.Hls.isSupported()) {
-    hls = new Hls({
-      enableWorker: true, lowLatencyMode: false,
-      liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5,
-      maxBufferLength: 10, maxMaxBufferLength: 20, backBufferLength: 6,
-      maxBufferHole: 0.5, highBufferWatchdogPeriod: 1, startFragPrefetch: true
-    });
-    hls.loadSource(url); hls.attachMedia(video);
+
+    /* Route Live TV through backend /api/proxy/stream (headers + manifest rewrite + CORS) */
+    function buildLiveProxyUrl(rawUrl) {
+      const u = String(rawUrl || "").trim();
+      if (!u || u.includes("/api/proxy/stream?url=")) return u;
+      const base = (DIRECT_STREAM_URL || WORKER_URL).replace(/\/+$/, "");
+      return `${base}/api/proxy/stream?url=${encodeURIComponent(u)}`;
+    }
+
+    function startHlsUrl(url, ch, autoPlay, session) {
+      if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
+      if (hls) { hls.destroy(); hls = null; }
+      if (window.Hls && window.Hls.isSupported()) {
+        hls = new Hls({
+          enableWorker: true, lowLatencyMode: false,
+          liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5,
+          maxBufferLength: 10, maxMaxBufferLength: 20, backBufferLength: 6,
+          maxBufferHole: 0.5, highBufferWatchdogPeriod: 1, startFragPrefetch: true
+        });
+        hls.loadSource(url); hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
@@ -3925,7 +3933,10 @@ function startHlsUrl(url, ch, autoPlay, session) {
       if (liveStage === 0 && video.canPlayType("application/vnd.apple.mpegurl")) {
         liveStage = 1;
         if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (_) {} hls = null; }
-        liveAvailableHeights = []; liveAudioOptions = []; video.src = ch.url; video.load(); if (autoPlay) safePlayVideo();
+        liveAvailableHeights = []; liveAudioOptions = [];
+        video.src = buildLiveProxyUrl(ch.url);
+        video.load();
+        if (autoPlay) safePlayVideo();
         return;
       }
       await reportAndHandleChannelFailure(ch);
@@ -3977,6 +3988,7 @@ function startHlsUrl(url, ch, autoPlay, session) {
       }, 12000);
 
       const urlLower = String(ch.url || "").toLowerCase();
+      const proxiedUrl = buildLiveProxyUrl(ch.url);
       const isDash = ch.type === "dash" || ch.type === "dash-clearkey" || urlLower.includes(".mpd");
       if (isDash && window.shaka && shaka.Player.isBrowserSupported()) {
         shakaPlayer = new shaka.Player(); await shakaPlayer.attach(video);
@@ -3988,9 +4000,7 @@ function startHlsUrl(url, ch, autoPlay, session) {
           if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session);
         });
         try {
-          let shakaUrl = ch.url;
-try { shakaUrl = new URL(shakaUrl, window.location.origin).toString(); } catch (_) {}
-await shakaPlayer.load(shakaUrl);
+          await shakaPlayer.load(proxiedUrl);
           if (session !== playSessionId || Number(activeChannelNum) !== Number(ch.num) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(shakaPlayer.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
@@ -4003,8 +4013,8 @@ await shakaPlayer.load(shakaUrl);
         } catch (_) { if (session === playSessionId && Number(activeChannelNum) === Number(ch.num)) handleLiveFallback(ch, autoPlay, session); }
         return;
       }
-      if (urlLower.includes(".m3u8")) startHlsUrl(ch.url, ch, autoPlay, session);
-      else { video.src = ch.url; video.load(); if (autoPlay) safePlayVideo(); }
+      if (urlLower.includes(".m3u8")) startHlsUrl(proxiedUrl, ch, autoPlay, session);
+      else { video.src = proxiedUrl; video.load(); if (autoPlay) safePlayVideo(); }
     }
 
     function buildYPlayStreamUrl(itemId, needsTranscode, offsetSec) {
