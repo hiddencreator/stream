@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
 import html
-import http.client 
+import http.client
 import inspect
 import ipaddress
 import json
@@ -1094,7 +1094,7 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
     ])
 # === PASTE PART 2 RIGHT BELOW THIS LINE ===
 # =============================================================================
-# +PLUSTV AUTO-SYNC, KEEP-ALIVE TLS POOL, PARALLEL RESOLVER & SMART PROXY
+# +PLUSTV AUTO-SYNC, KEEP-ALIVE TLS POOL, TOLERANT JIO PARSER & SMART PROXY
 # =============================================================================
 def _unwrap_ip(ip_obj):
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
@@ -1195,6 +1195,15 @@ def _extract_hdnea(url: str) -> str:
     return s[idx:].split("&", 1)[0].split("|", 1)[0].strip()
 
 
+def _normalize_cookie_val(raw_ck) -> str:
+    s = str(raw_ck or "").strip()
+    if not s or s.lower() == "null":
+        return ""
+    if s.lower().startswith("cookie:"):
+        s = s.split(":", 1)[1].strip()
+    return s
+
+
 def _merge_cookie_strings(base_ck: str, new_ck: str) -> str:
     merged: dict[str, str] = {}
     for src in (base_ck, new_ck):
@@ -1227,7 +1236,7 @@ def _absorb_set_cookies(cookie_str: str, resp_headers) -> str:
 def _build_live_headers(url: str, session: Optional[dict] = None, default_cookie: str = "") -> dict[str, str]:
     low = str(url or "").lower()
     sess = session or {}
-    ck = str(sess.get("cookie") or default_cookie or "").strip()
+    ck = _normalize_cookie_val(sess.get("cookie") or default_cookie)
     custom_ua = str(sess.get("user_agent") or "").strip()
     custom_ref = str(sess.get("referer") or "").strip()
     custom_orig = str(sess.get("origin") or "").strip()
@@ -1338,10 +1347,7 @@ def _origin_key(parsed) -> tuple[str, str, int]:
 
 def _host_header_val(parsed) -> str:
     host = (parsed.hostname or "").strip("[]")
-    if ":" in host:
-        host_fmt = f"[{host}]"
-    else:
-        host_fmt = host
+    host_fmt = f"[{host}]" if ":" in host else host
     port = parsed.port
     default_p = 443 if parsed.scheme.lower() == "https" else 80
     if port and port != default_p:
@@ -1416,7 +1422,7 @@ def _pool_request_open(
 
         cookie_str = _absorb_set_cookies(cookie_str, resp.headers)
         hd = _extract_hdnea(cur_url)
-        if hd:
+        if hd and "__hdnea__=" not in cookie_str.lower():
             cookie_str = _merge_cookie_strings(cookie_str, hd)
 
         status = int(resp.status)
@@ -1436,6 +1442,9 @@ def _pool_request_open(
             if not loc:
                 raise RuntimeError(f"HTTP {status} redirect without Location")
             next_url = urljoin(cur_url, loc.strip())
+            loc_hd = _extract_hdnea(next_url)
+            if loc_hd:
+                cookie_str = _merge_cookie_strings(cookie_str, loc_hd)
             if status == 303 and req_method != "HEAD":
                 req_method = "GET"
                 req_body = None
@@ -1535,12 +1544,12 @@ def _parse_clearkey_map(all_keys: str = "", key_id: str = "", key: str = "") -> 
 
 
 def _parse_key_payload_text(raw_text: str) -> dict[str, str]:
-    txt = str(raw_text or "").strip()
+    txt = str(raw_text or "").lstrip("\ufeff").strip()
     if not txt:
         return {}
-    if txt.startswith("{"):
+    if txt.startswith("{") or txt.startswith("["):
         try:
-            obj = json.loads(txt)
+            obj = json.JSONDecoder(strict=False).raw_decode(txt, 0)[0]
             if isinstance(obj, dict):
                 if isinstance(obj.get("keys"), list):
                     out: dict[str, str] = {}
@@ -1557,10 +1566,97 @@ def _parse_key_payload_text(raw_text: str) -> dict[str, str]:
                         return out
                 kid_val = str(obj.get("keyId") or obj.get("key_id") or obj.get("kid") or "").strip()
                 k_val = str(obj.get("key") or obj.get("k") or "").strip()
-                return _parse_clearkey_map("", kid_val, k_val)
+                if kid_val and k_val:
+                    return _parse_clearkey_map("", kid_val, k_val)
+                # Direct {hex_kid: hex_key} mapping
+                out_map: dict[str, str] = {}
+                for mk, mv in obj.items():
+                    kh, vh = _hex_clean(mk), _hex_clean(mv)
+                    if len(kh) >= 16 and len(vh) >= 16 and len(kh) % 2 == 0 and len(vh) % 2 == 0:
+                        out_map[kh] = vh
+                if out_map:
+                    return out_map
+            elif isinstance(obj, list):
+                ck, _ = _parse_any_clearkeys(obj)
+                if ck:
+                    return ck
         except Exception:
             pass
     return _parse_clearkey_map(txt.replace("\n", ","), "", "")
+
+
+def _parse_any_clearkeys(val) -> tuple[dict[str, str], str]:
+    if not val:
+        return {}, ""
+    if isinstance(val, dict):
+        if isinstance(val.get("keys"), list):
+            return _parse_key_payload_text(json.dumps(val)), ""
+        out: dict[str, str] = {}
+        for k, v in val.items():
+            kid_h, k_h = _hex_clean(k), _hex_clean(v)
+            if kid_h and k_h and len(kid_h) % 2 == 0 and len(k_h) % 2 == 0:
+                out[kid_h] = k_h
+        return out, ""
+    if isinstance(val, list):
+        out = {}
+        for item in val:
+            if isinstance(item, dict):
+                kid_raw = str(item.get("kid") or item.get("keyId") or item.get("key_id") or "").strip()
+                k_raw = str(item.get("k") or item.get("key") or "").strip()
+                if kid_raw and k_raw:
+                    kh_hex, kk_hex = _hex_clean(kid_raw), _hex_clean(k_raw)
+                    if re.fullmatch(r"[0-9a-fA-F-]+", kid_raw) and len(kh_hex) == 32 and kk_hex and len(kk_hex) % 2 == 0:
+                        out[kh_hex] = kk_hex
+                    else:
+                        kh, vv = _b64u_to_hex(kid_raw), _b64u_to_hex(k_raw)
+                        if kh and vv:
+                            out[kh] = vv
+            elif isinstance(item, str) and ":" in item:
+                out.update(_parse_clearkey_map(item, "", ""))
+        return out, ""
+    s = str(val).strip()
+    if not s or s.lower() == "null" or s == "0000:0000":
+        return {}, ""
+    if s.lower().startswith("http"):
+        return {}, s
+    if s.startswith("{") or s.startswith("["):
+        return _parse_key_payload_text(s), ""
+    return _parse_clearkey_map(s, "", ""), ""
+
+
+def _extract_json_objects(raw_text: str) -> list:
+    """Android org.json.JSONObject-style tolerant parser: ignores trailing extra data."""
+    txt = str(raw_text or "").lstrip("\ufeff").strip()
+    if not txt:
+        return []
+    dec = json.JSONDecoder(strict=False)
+    objs: list[dict] = []
+    pos = 0
+    n = len(txt)
+    while pos < n:
+        next_obj = txt.find("{", pos)
+        next_arr = txt.find("[", pos)
+        starts = [i for i in (next_obj, next_arr) if i >= 0]
+        if not starts:
+            break
+        idx = min(starts)
+        try:
+            val, end_idx = dec.raw_decode(txt, idx)
+        except Exception:
+            pos = idx + 1
+            continue
+        if isinstance(val, list):
+            for el in val:
+                if isinstance(el, dict):
+                    objs.append(el)
+        elif isinstance(val, dict):
+            objs.append(val)
+        pos = max(end_idx, idx + 1)
+        for cand in objs:
+            inner = cand.get("data") if isinstance(cand.get("data"), dict) else cand
+            if inner.get("mpd_url") or inner.get("ready_to_use_link") or inner.get("url"):
+                return objs
+    return objs
 
 
 def _fetch_key_url_clearkeys_sync(key_url: str) -> dict[str, str]:
@@ -1676,7 +1772,7 @@ def _fetch_plustv_api_sync() -> list[dict]:
     )
     if status < 200 or status >= 400:
         raise RuntimeError(f"HTTP {status}")
-    data = json.loads(raw.decode("utf-8", errors="ignore"))
+    data = json.JSONDecoder(strict=False).raw_decode(raw.decode("utf-8", errors="ignore").lstrip("\ufeff").strip(), 0)[0]
     channels = _normalize_plustv_list(data)
     if not channels:
         raise RuntimeError("Empty channel list from PlusTV API")
@@ -1781,25 +1877,40 @@ def _call_one_jio_api(api_base: str, raw_id: str) -> tuple[Optional[dict], bool,
         txt = raw.decode("utf-8", errors="ignore").strip()
         if not txt or txt.lower() == "null":
             return None, False, f"{host}: empty"
-        parsed_json = json.loads(txt)
-        obj = None
-        if isinstance(parsed_json, list) and parsed_json and isinstance(parsed_json[0], dict):
-            obj = parsed_json[0]
-        elif isinstance(parsed_json, dict):
-            obj = parsed_json
-        if not obj:
-            return None, False, f"{host}: invalid JSON"
-        st = str(obj.get("status", "success")).lower()
-        if st in ("failure", "error"):
-            return None, False, f"{host}: {obj.get('message') or st}"
-        check_mpd = str(obj.get("mpd_url") or "").strip()
-        check_ready = str(obj.get("ready_to_use_link") or "").strip()
-        check_ck = str(obj.get("cookie") or "").strip()
-        has_url = (check_mpd and check_mpd.lower() != "null") or (check_ready and check_ready.lower() != "null")
-        if not has_url:
-            return None, False, f"{host}: missing stream URL"
-        has_ck = bool(check_ck and check_ck.lower() != "null")
-        return obj, has_ck, ""
+        candidates = _extract_json_objects(txt)
+        if not candidates:
+            snip = re.sub(r"\s+", " ", txt)[:60]
+            return None, False, f"{host}: invalid JSON ({snip})"
+
+        last_err = ""
+        fallback_obj = None
+        for raw_obj in candidates:
+            obj = (
+                raw_obj.get("data")
+                if isinstance(raw_obj.get("data"), dict)
+                and not (raw_obj.get("mpd_url") or raw_obj.get("ready_to_use_link"))
+                else raw_obj
+            )
+            if not isinstance(obj, dict):
+                continue
+            st = str(obj.get("status", "success")).lower()
+            if st in ("failure", "error"):
+                last_err = f"{host}: {obj.get('message') or st}"
+                continue
+            check_mpd = str(obj.get("mpd_url") or obj.get("url") or "").strip()
+            check_ready = str(obj.get("ready_to_use_link") or "").strip()
+            check_ck = _normalize_cookie_val(obj.get("cookie"))
+            has_url = (check_mpd and check_mpd.lower() != "null") or (check_ready and check_ready.lower() != "null")
+            if not has_url:
+                last_err = f"{host}: missing stream URL"
+                continue
+            if check_ck:
+                return obj, True, ""
+            if fallback_obj is None:
+                fallback_obj = obj
+        if fallback_obj is not None:
+            return fallback_obj, False, ""
+        return None, False, last_err or f"{host}: no valid stream object"
     except (TimeoutError, socket.timeout):
         return None, False, f"{host}: timeout"
     except Exception as exc:
@@ -1907,7 +2018,7 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     is_mpd_hint = (_ext_stream_hint(working_url) == "dash") or ("workers.dev" in low_w) or ("/mpd/" in low_w)
     is_jio_api = bool(raw_id) and ("jio.com" in intent_url.lower())
 
-    active_cookie = _merge_cookie_strings(ch.get("cookie", ""), pipe_meta.get("cookie", ""))
+    active_cookie = _merge_cookie_strings(_normalize_cookie_val(ch.get("cookie")), _normalize_cookie_val(pipe_meta.get("cookie")))
     intent_kid = str(ch.get("keyId") or "").strip()
     intent_key = str(ch.get("key") or "").strip()
     all_keys = str(ch.get("all_keys") or "").strip()
@@ -1927,35 +2038,67 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
         data_obj, jio_errors = _race_jio_apis_sync(raw_id)
         if data_obj:
             jio_api_ok = True
-            api_ck = str(data_obj.get("cookie") or "").strip()
-            if api_ck and api_ck.lower() != "null":
+            api_ck = _normalize_cookie_val(data_obj.get("cookie"))
+            if api_ck:
                 active_cookie = api_ck
-            fresh_url = str(data_obj.get("mpd_url") or "").strip()
+
+            raw_fresh_url = str(data_obj.get("mpd_url") or data_obj.get("url") or "").strip()
             ready_link = str(data_obj.get("ready_to_use_link") or "").strip()
-            if (not fresh_url or fresh_url.lower() == "null") and ready_link:
-                fresh_url, r_meta = _split_pipe_url(ready_link)
-                if not active_cookie and r_meta.get("cookie"):
-                    active_cookie = r_meta["cookie"]
+            fresh_url = ""
+            api_meta: dict = {}
+            if raw_fresh_url and raw_fresh_url.lower() != "null":
+                fresh_url, api_meta = _split_pipe_url(raw_fresh_url)
+            elif ready_link and ready_link.lower() != "null":
+                fresh_url, api_meta = _split_pipe_url(ready_link)
+
+            if api_meta.get("cookie") and not api_ck:
+                active_cookie = _normalize_cookie_val(api_meta["cookie"])
+            for mk in ("user_agent", "referer", "origin"):
+                if api_meta.get(mk) and not pipe_meta.get(mk):
+                    pipe_meta[mk] = api_meta[mk]
+            for dk, mk in (
+                ("user_agent", "user_agent"),
+                ("user-agent", "user_agent"),
+                ("ua", "user_agent"),
+                ("referer", "referer"),
+                ("origin", "origin"),
+            ):
+                dv = str(data_obj.get(dk) or "").strip()
+                if dv and dv.lower() != "null":
+                    pipe_meta[mk] = dv
+
             if fresh_url and fresh_url.lower() != "null":
                 final_url = fresh_url
             if not active_cookie:
                 active_cookie = _extract_hdnea(final_url)
 
-            all_keys = str(data_obj.get("all_keys") or all_keys or "").strip()
-            if all_keys.lower().startswith("http"):
-                license_url = all_keys
+            fresh_ck_map, fresh_lic = _parse_any_clearkeys(data_obj.get("all_keys"))
+            if not fresh_ck_map and not fresh_lic:
+                fresh_ck_map, fresh_lic = _parse_any_clearkeys(data_obj.get("keys"))
+            fresh_kid = str(data_obj.get("keyId") or data_obj.get("key_id") or "").strip()
+            fresh_key = str(data_obj.get("key") or "").strip()
+            if fresh_kid.lower() == "null":
+                fresh_kid = ""
+            if fresh_key.lower() == "null":
+                fresh_key = ""
+            if fresh_lic:
+                license_url = fresh_lic
                 clear_keys = {}
+            elif fresh_ck_map:
+                clear_keys = fresh_ck_map
+                license_url = ""
+            elif fresh_kid.lower().startswith("http"):
+                license_url = fresh_kid
+                clear_keys = {}
+            elif fresh_kid and fresh_key:
+                intent_kid, intent_key = fresh_kid, fresh_key
+                clear_keys = _parse_clearkey_map("", fresh_kid, fresh_key)
+            elif api_meta.get("drm_license"):
+                clear_keys, lic_m = _parse_any_clearkeys(api_meta["drm_license"])
+                if lic_m:
+                    license_url = lic_m
             else:
-                fresh_kid = str(data_obj.get("keyId") or "").strip()
-                fresh_key = str(data_obj.get("key") or "").strip()
-                if fresh_kid and fresh_kid.lower() != "null":
-                    intent_kid = fresh_kid
-                if fresh_key and fresh_key.lower() != "null":
-                    intent_key = fresh_key
                 clear_keys = _parse_clearkey_map(all_keys, intent_kid, intent_key)
-            if intent_kid.lower().startswith("http"):
-                license_url = intent_kid
-                clear_keys = {}
         else:
             final_url = working_url
             clear_keys = _parse_clearkey_map(all_keys, intent_kid, intent_key)
@@ -2045,7 +2188,6 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     base_type = _ext_stream_hint(final_url)
     detect_err = ""
     if not base_type:
-        # Only sniff unknown URLs without .m3u8/.mpd extension
         if is_mpd_hint or clear_keys or license_url:
             base_type = "dash"
         else:
@@ -2176,7 +2318,24 @@ def _rewrite_mpd_xml(xml_text: str, manifest_url: str, sid_enc: str) -> str:
     if parsed.query:
         manifest_dir += f"?{parsed.query}"
 
-    # Rewrite <BaseURL> tags even when they carry attributes (e.g. serviceLocation="...")
+    # 1. Rewrite <Location> so DASH manifest refreshes stay inside the proxy
+    def _repl_location(m):
+        open_tag, inner_raw, close_tag = m.group(1), m.group(2), m.group(3)
+        inner = html.unescape(inner_raw.strip())
+        if not inner or inner.startswith("/api/live/"):
+            return m.group(0)
+        abs_u = urljoin(manifest_url, inner)
+        proxied = f"/api/live/proxy?sid={sid_enc}&u={_b64u_encode(abs_u.encode('utf-8'))}"
+        return f"{open_tag}{html.escape(proxied, quote=False)}{close_tag}"
+
+    out = re.sub(
+        r"(<Location\b[^>]*>)(.*?)(</Location>)",
+        _repl_location,
+        xml_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+
+    # 2. Rewrite <BaseURL> tags even when they carry attributes (e.g. serviceLocation="...")
     def _repl_baseurl(m):
         open_tag, inner_raw, close_tag = m.group(1), m.group(2), m.group(3)
         inner = html.unescape(inner_raw.strip())
@@ -2189,16 +2348,18 @@ def _rewrite_mpd_xml(xml_text: str, manifest_url: str, sid_enc: str) -> str:
     out = re.sub(
         r"(<BaseURL\b[^>]*>)(.*?)(</BaseURL>)",
         _repl_baseurl,
-        xml_text,
+        out,
         flags=re.IGNORECASE | re.DOTALL,
     )
 
+    # 3. Rewrite absolute/root-relative URLs in initialization/media/sourceURL
     out = re.sub(
         r'\b(initialization|media|sourceURL)="([^"]+)"',
         lambda m: f'{m.group(1)}="{_rewrite_mpd_attr_url(m.group(2), manifest_url, sid_enc)}"',
         out,
     )
 
+    # 4. Inject top-level <BaseURL> if none exists before first <Period>
     period_match = re.search(r"<Period\b", out, flags=re.IGNORECASE)
     head_slice = out[: period_match.start()] if period_match else out
     if "<baseurl" not in head_slice.lower():
@@ -2262,10 +2423,25 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
                 LIVE_SESSIONS[ch["id"]]["cookie"] = new_ck
 
     if status_code >= 400:
+        err_snip = ""
+        try:
+            err_body = await asyncio.to_thread(resp.read, 512)
+            enc = str(resp.getheader("Content-Encoding") or "").lower()
+            if err_body and ("gzip" in enc or err_body.startswith(b"\x1f\x8b")):
+                try:
+                    err_body = gzip.decompress(err_body)
+                except Exception:
+                    pass
+            err_txt = re.sub(r"<[^>]+>", " ", err_body.decode("utf-8", errors="ignore"))
+            err_txt = re.sub(r"\s+", " ", err_txt).strip()[:120]
+            if err_txt:
+                err_snip = f" [{err_txt}]"
+        except Exception:
+            pass
         _pool_release(pool_key, conn, resp, False)
         if status_code == 403:
-            raise HTTPException(status_code=403, detail="Upstream HTTP 403 (Blocked / Geo-block / Token expired)")
-        raise HTTPException(status_code=status_code if 400 <= status_code <= 599 else 502, detail=f"Upstream HTTP {status_code}")
+            raise HTTPException(status_code=403, detail=f"Upstream HTTP 403 (Blocked / Geo-block / Token expired){err_snip}")
+        raise HTTPException(status_code=status_code if 400 <= status_code <= 599 else 502, detail=f"Upstream HTTP {status_code}{err_snip}")
 
     if request.method == "HEAD":
         hdrs = {"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
@@ -2455,6 +2631,7 @@ def _diagnose_channel_sync(ch: dict) -> dict:
         "manifest_ms": 0,
         "upstream_status": 0,
         "upstream_ctype": "",
+        "upstream_snippet": "",
         "manifest_kind": "unknown",
         "warning": resolved.get("warning") or "",
         "error": "",
@@ -2477,10 +2654,13 @@ def _diagnose_channel_sync(ch: dict) -> dict:
             diag["manifest_kind"] = "dash"
         elif txt.lower().startswith(("<!doctype html", "<html")):
             diag["manifest_kind"] = "html"
-        if status == 403:
-            diag["error"] = "HTTP 403 from upstream (geo-block / header / expired token)"
-        elif status >= 400:
-            diag["error"] = f"HTTP {status} from upstream"
+        if status >= 400:
+            clean_snip = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", txt)).strip()[:140]
+            diag["upstream_snippet"] = clean_snip
+            if status == 403:
+                diag["error"] = "HTTP 403 from upstream (geo-block / header / expired token)"
+            else:
+                diag["error"] = f"HTTP {status} from upstream"
     except (TimeoutError, socket.timeout):
         diag["manifest_ms"] = int((time.monotonic() - t_res) * 1000)
         diag["error"] = "Upstream manifest timeout"
@@ -4097,8 +4277,13 @@ async def api_live_resolve(channel_id: str, refresh: int = 0):
                 return cached["payload"]
 
     payload = await asyncio.to_thread(_resolve_plustv_channel_sync, ch)
-    with _LIVE_LOCK:
-        LIVE_RESOLVE_CACHE[ch_id] = {"ts": time.time(), "payload": payload}
+    # Do not cache failed Jio API resolves so retries hit the workers fresh
+    if not (payload.get("is_jio") and not payload.get("jio_api_ok")):
+        with _LIVE_LOCK:
+            LIVE_RESOLVE_CACHE[ch_id] = {"ts": time.time(), "payload": payload}
+    else:
+        with _LIVE_LOCK:
+            LIVE_RESOLVE_CACHE.pop(ch_id, None)
     return payload
 
 
