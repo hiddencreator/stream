@@ -1,16 +1,19 @@
 import asyncio
 import base64
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
 import html
+import http.client
 import inspect
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import struct
 import subprocess
 import threading
@@ -67,7 +70,7 @@ STATE_FILE = DATA_DIR / "system_state.json"
 SESSION_FILE = DATA_DIR / "ystream_bot"
 
 # =============================================================================
-# +PLUSTV AUTO-SYNC & HYBRID RESOLVER CONFIGURATION
+# +PLUSTV AUTO-SYNC, KEEP-ALIVE POOL & HYBRID RESOLVER CONFIGURATION
 # =============================================================================
 PLUSTV_API_URL = os.getenv(
     "PLUSTV_API_URL", "https://api.npoint.io/3564a6de494bfc2d5d00"
@@ -103,13 +106,15 @@ TIVIMATE_UA = "TiviMate/5.1.0 (Linux; Android 11)"
 TIVIMATE_SHORT_UA = "TiviMate/5.1.0"
 
 PLUSTV_CACHE_TTL = 1800          # Auto-refresh channel list every 30 min
-PLUSTV_RESOLVE_CACHE_TTL = 90    # Avoid hammering Jio worker API on quick retries
-PLUSTV_TEMP_FAIL_TTL = 90        # Temporary skip window (never permanently hides)
-LIVE_REFRESH_JIO_SEC = 300       # Refresh Jio token/cookie ~5 min (PlusTV uses 6 min)
+PLUSTV_RESOLVE_CACHE_TTL = 240   # Cache fresh Jio resolve ~4 min (token lasts ~6 min)
+PLUSTV_JIO_RACE_TIMEOUT = 4.5    # Parallel timeout across Jio worker APIs
+LIVE_REFRESH_JIO_SEC = 300       # Refresh Jio token/cookie ~5 min
 LIVE_REFRESH_OTHER_SEC = 4500    # Refresh non-Jio redirect token ~75 min
 LIVE_PROXY_CHUNK_SIZE = 65536    # 64 KiB segment streaming chunk
 LIVE_PROXY_QUEUE_MAX = 48        # ~3 MiB bounded proxy queue
 LIVE_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+LIVE_POOL_MAX_PER_ORIGIN = 8
+LIVE_POOL_IDLE_TTL = 25.0
 
 
 def detect_mem_cache_blocks() -> int:
@@ -193,6 +198,8 @@ tg_client = Client(**_client_kwargs)
 _JSON_LOCK = threading.Lock()
 _LIVE_LOCK = threading.Lock()
 _DISK_WRITE_POOL = ThreadPoolExecutor(max_workers=1)
+_LIVE_API_POOL = ThreadPoolExecutor(max_workers=10)
+_SSL_CTX = ssl.create_default_context()
 active_play_procs: OrderedDict[str, asyncio.subprocess.Process] = OrderedDict()
 play_proc_lock = asyncio.Lock()
 prewarm_sem = asyncio.Semaphore(1)
@@ -216,7 +223,6 @@ PLUSTV_META: dict = {
 }
 LIVE_SESSIONS: dict[str, dict] = {}        # channel_id -> active header/cookie session
 LIVE_RESOLVE_CACHE: dict[str, dict] = {}   # channel_id -> {"ts": float, "payload": dict}
-LIVE_TEMP_FAILS: dict[str, float] = {}     # channel_id -> expire_ts
 _HOST_SAFE_CACHE: dict[str, bool] = {}
 
 LAST_SYSTEM_UPDATE: float = time.time()
@@ -1088,77 +1094,15 @@ def build_device_dashboard_text() -> tuple[str, InlineKeyboardMarkup]:
     ])
 # === PASTE PART 2 RIGHT BELOW THIS LINE ===
 # =============================================================================
-# +PLUSTV AUTO-SYNC, HYBRID RESOLVER & SMART PROXY ENGINE
+# +PLUSTV AUTO-SYNC, KEEP-ALIVE TLS POOL, PARALLEL RESOLVER & SMART PROXY
 # =============================================================================
-class _CookieTrackingRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Captures Set-Cookie headers across 301/302/307/308 redirect hops."""
-
-    def __init__(self, initial_cookie: str = ""):
-        super().__init__()
-        self.cookies: dict[str, str] = {}
-        if initial_cookie:
-            self._absorb_cookie_str(initial_cookie)
-
-    def _absorb_cookie_str(self, raw: str):
-        for part in str(raw or "").split(";"):
-            part = part.strip()
-            if "=" in part:
-                k, v = part.split("=", 1)
-                k = k.strip()
-                if k and k.lower() not in ("path", "domain", "expires", "max-age", "samesite", "secure", "httponly"):
-                    self.cookies[k] = v.strip()
-
-    def _absorb_headers(self, headers):
-        if not headers:
-            return
-        try:
-            items = headers.get_all("Set-Cookie") or []
-        except Exception:
-            sc = headers.get("Set-Cookie")
-            items = [sc] if sc else []
-        for sc in items:
-            first = str(sc or "").split(";", 1)[0].strip()
-            if "=" in first:
-                k, v = first.split("=", 1)
-                if k.strip():
-                    self.cookies[k.strip()] = v.strip()
-
-    def cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self.cookies.items() if k)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._absorb_headers(headers)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            ck = self.cookie_header()
-            if ck:
-                new_req.add_unredirected_header("Cookie", ck)
-        return new_req
-
-
-def _b64u_encode(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _b64u_decode(s: str) -> bytes:
-    clean = str(s or "").strip()
-    return base64.urlsafe_b64decode((clean + ("=" * (-len(clean) % 4))).encode("ascii"))
-
-
-def _hex_clean(val: str) -> str:
-    return re.sub(r"[^0-9a-fA-F]", "", str(val or "")).lower()
-
-
-def _b64u_to_hex(val: str) -> str:
-    try:
-        return _b64u_decode(val).hex().lower()
-    except Exception:
-        return ""
+def _unwrap_ip(ip_obj):
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return ip_obj.ipv4_mapped
+    return ip_obj
 
 
 def _is_safe_public_url(url: str) -> bool:
-    import socket
-
     try:
         parsed = urlparse(str(url or "").strip())
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -1170,19 +1114,20 @@ def _is_safe_public_url(url: str) -> bool:
         if cached is not None:
             return cached
         try:
-            ip_obj = ipaddress.ip_address(host)
+            ip_obj = _unwrap_ip(ipaddress.ip_address(host))
             safe = ip_obj.is_global
             _HOST_SAFE_CACHE[host] = safe
             return safe
         except ValueError:
             pass
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
         if not infos:
             return False
         safe = True
         for info in infos:
             addr = info[4][0].split("%", 1)[0]
-            ip_obj = ipaddress.ip_address(addr)
+            ip_obj = _unwrap_ip(ipaddress.ip_address(addr))
             if not ip_obj.is_global:
                 safe = False
                 break
@@ -1192,6 +1137,24 @@ def _is_safe_public_url(url: str) -> bool:
         return safe
     except Exception:
         return False
+
+
+def _merge_raw_queries(base_q: str, req_q: str) -> str:
+    """Merge query strings verbatim so Akamai/Jio tokens (~, *, /, =) stay intact."""
+    order: list[str] = []
+    kv_map: dict[str, str] = {}
+    for src in (base_q, req_q):
+        clean_src = str(src or "").strip().lstrip("?")
+        if not clean_src:
+            continue
+        for part in clean_src.split("&"):
+            if not part:
+                continue
+            key = part.split("=", 1)[0]
+            if key not in kv_map:
+                order.append(key)
+            kv_map[key] = part
+    return "&".join(kv_map[k] for k in order)
 
 
 def _split_pipe_url(raw_url: str) -> tuple[str, dict]:
@@ -1245,6 +1208,22 @@ def _merge_cookie_strings(base_ck: str, new_ck: str) -> str:
     return "; ".join(f"{k}={v}" for k, v in merged.items())
 
 
+def _absorb_set_cookies(cookie_str: str, resp_headers) -> str:
+    if not resp_headers:
+        return cookie_str
+    try:
+        items = resp_headers.get_all("Set-Cookie") or []
+    except Exception:
+        sc = resp_headers.get("Set-Cookie")
+        items = [sc] if sc else []
+    merged = cookie_str
+    for sc in items:
+        first = str(sc or "").split(";", 1)[0].strip()
+        if "=" in first:
+            merged = _merge_cookie_strings(merged, first)
+    return merged
+
+
 def _build_live_headers(url: str, session: Optional[dict] = None, default_cookie: str = "") -> dict[str, str]:
     low = str(url or "").lower()
     sess = session or {}
@@ -1253,7 +1232,11 @@ def _build_live_headers(url: str, session: Optional[dict] = None, default_cookie
     custom_ref = str(sess.get("referer") or "").strip()
     custom_orig = str(sess.get("origin") or "").strip()
 
-    headers: dict[str, str] = {"Accept": "*/*", "Accept-Encoding": "identity"}
+    headers: dict[str, str] = {
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        "Connection": "keep-alive",
+    }
     if "jio.com" in low or sess.get("is_jio"):
         headers["User-Agent"] = custom_ua or JIO_UA
         if ck:
@@ -1275,24 +1258,262 @@ def _build_live_headers(url: str, session: Optional[dict] = None, default_cookie
     return headers
 
 
-def _http_open_with_cookies(url: str, headers: dict[str, str], timeout: int = 10, method: str = "GET", body: Optional[bytes] = None):
-    ck_handler = _CookieTrackingRedirectHandler(headers.get("Cookie", ""))
-    opener = urllib.request.build_opener(ck_handler)
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    resp = opener.open(req, timeout=timeout)
-    ck_handler._absorb_headers(resp.headers)
-    return resp, ck_handler.cookie_header()
+class _KeepAlivePool:
+    """Zero-dependency per-origin HTTP/HTTPS keep-alive connection pool."""
+
+    def __init__(self, max_per_origin: int = LIVE_POOL_MAX_PER_ORIGIN, idle_ttl: float = LIVE_POOL_IDLE_TTL):
+        self._max = max_per_origin
+        self._ttl = idle_ttl
+        self._lock = threading.Lock()
+        self._pools: dict[tuple[str, str, int], list[tuple[http.client.HTTPConnection, float]]] = {}
+
+    def checkout(self, key: tuple[str, str, int], timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+        scheme, host, port = key
+        now = time.monotonic()
+        stale: list[http.client.HTTPConnection] = []
+        chosen: Optional[http.client.HTTPConnection] = None
+        with self._lock:
+            bucket = self._pools.get(key)
+            if bucket:
+                while bucket:
+                    conn, ts = bucket.pop()
+                    if (now - ts) <= self._ttl and conn.sock is not None:
+                        chosen = conn
+                        break
+                    stale.append(conn)
+        for s_conn in stale:
+            try:
+                s_conn.close()
+            except Exception:
+                pass
+        if chosen is not None:
+            chosen.timeout = timeout
+            try:
+                if chosen.sock is not None:
+                    chosen.sock.settimeout(timeout)
+            except Exception:
+                pass
+            return chosen, True
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=_SSL_CTX), False
+        return http.client.HTTPConnection(host, port, timeout=timeout), False
+
+    def checkin(self, key: tuple[str, str, int], conn: http.client.HTTPConnection):
+        if conn is None or conn.sock is None:
+            return
+        now = time.monotonic()
+        drop = False
+        with self._lock:
+            bucket = self._pools.setdefault(key, [])
+            if len(bucket) >= self._max:
+                drop = True
+            else:
+                bucket.append((conn, now))
+        if drop:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def close_all(self):
+        with self._lock:
+            all_conns = [c for bucket in self._pools.values() for c, _ in bucket]
+            self._pools.clear()
+        for c in all_conns:
+            try:
+                c.close()
+            except Exception:
+                pass
 
 
-def _read_resp_bytes(resp, max_bytes: int = LIVE_MANIFEST_MAX_BYTES) -> bytes:
-    raw = resp.read(max_bytes)
-    enc = str(resp.headers.get("Content-Encoding") or "").lower()
-    if "gzip" in enc or raw.startswith(b"\x1f\x8b"):
-        try:
-            raw = gzip.decompress(raw)
-        except Exception:
-            pass
-    return raw
+_LIVE_CONN_POOL = _KeepAlivePool()
+
+
+def _origin_key(parsed) -> tuple[str, str, int]:
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").strip("[]")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _host_header_val(parsed) -> str:
+    host = (parsed.hostname or "").strip("[]")
+    if ":" in host:
+        host_fmt = f"[{host}]"
+    else:
+        host_fmt = host
+    port = parsed.port
+    default_p = 443 if parsed.scheme.lower() == "https" else 80
+    if port and port != default_p:
+        return f"{host_fmt}:{port}"
+    return host_fmt
+
+
+def _pool_request_open(
+    url: str,
+    headers: dict[str, str],
+    timeout: float = 6.0,
+    method: str = "GET",
+    body: Optional[bytes] = None,
+    max_redirects: int = 5,
+):
+    cur_url = str(url or "").strip()
+    cookie_str = headers.get("Cookie", "")
+    req_method = method.upper()
+    req_body = body
+
+    for _ in range(max_redirects + 1):
+        if not _is_safe_public_url(cur_url):
+            raise ValueError("Unsafe upstream URL")
+        parsed = urlparse(cur_url)
+        key = _origin_key(parsed)
+        path_q = parsed.path or "/"
+        if parsed.query:
+            path_q = f"{path_q}?{parsed.query}"
+
+        send_hdrs = {k: v for k, v in headers.items() if k.lower() != "host"}
+        send_hdrs["Host"] = _host_header_val(parsed)
+        if cookie_str:
+            send_hdrs["Cookie"] = cookie_str
+        else:
+            send_hdrs.pop("Cookie", None)
+        if req_body is not None and "Content-Length" not in send_hdrs:
+            send_hdrs["Content-Length"] = str(len(req_body))
+
+        resp = None
+        conn = None
+        for attempt in range(2):
+            conn, reused = _LIVE_CONN_POOL.checkout(key, timeout=timeout)
+            try:
+                conn.request(req_method, path_q, body=req_body, headers=send_hdrs)
+                resp = conn.getresponse()
+                break
+            except (TimeoutError, socket.timeout):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                http.client.CannotSendRequest,
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                raise
+
+        if resp is None or conn is None:
+            raise RuntimeError("No upstream response")
+
+        cookie_str = _absorb_set_cookies(cookie_str, resp.headers)
+        hd = _extract_hdnea(cur_url)
+        if hd:
+            cookie_str = _merge_cookie_strings(cookie_str, hd)
+
+        status = int(resp.status)
+        if status in (301, 302, 303, 307, 308):
+            loc = resp.getheader("Location")
+            try:
+                resp.read(4096)
+            except Exception:
+                pass
+            if not resp.will_close:
+                _LIVE_CONN_POOL.checkin(key, conn)
+            else:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if not loc:
+                raise RuntimeError(f"HTTP {status} redirect without Location")
+            next_url = urljoin(cur_url, loc.strip())
+            if status == 303 and req_method != "HEAD":
+                req_method = "GET"
+                req_body = None
+            cur_url = next_url
+            continue
+
+        return resp, conn, key, cur_url, cookie_str
+
+    raise RuntimeError("Too many redirects")
+
+
+def _pool_release(key: tuple[str, str, int], conn: http.client.HTTPConnection, resp: http.client.HTTPResponse, clean_eof: bool):
+    try:
+        if clean_eof and resp is not None and not getattr(resp, "will_close", True):
+            resp.close()
+            _LIVE_CONN_POOL.checkin(key, conn)
+            return
+    except Exception:
+        pass
+    try:
+        if resp is not None:
+            resp.close()
+    except Exception:
+        pass
+    try:
+        if conn is not None:
+            conn.close()
+    except Exception:
+        pass
+
+
+def _pool_fetch_all(
+    url: str,
+    headers: dict[str, str],
+    timeout: float = 6.0,
+    method: str = "GET",
+    body: Optional[bytes] = None,
+    max_bytes: int = LIVE_MANIFEST_MAX_BYTES,
+) -> tuple[int, bytes, dict[str, str], str, str]:
+    resp, conn, key, final_u, ck = _pool_request_open(url, headers, timeout=timeout, method=method, body=body)
+    clean_eof = False
+    try:
+        raw = b"" if method.upper() == "HEAD" else resp.read(max_bytes + 1)
+        if len(raw) <= max_bytes:
+            clean_eof = True
+        else:
+            raw = raw[:max_bytes]
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        enc = hdrs.get("content-encoding", "").lower()
+        if raw and ("gzip" in enc or raw.startswith(b"\x1f\x8b")):
+            try:
+                raw = gzip.decompress(raw)
+                hdrs.pop("content-encoding", None)
+            except Exception:
+                pass
+        return int(resp.status), raw, hdrs, final_u, ck
+    finally:
+        _pool_release(key, conn, resp, clean_eof)
+
+
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64u_decode(s: str) -> bytes:
+    clean = str(s or "").strip()
+    return base64.urlsafe_b64decode((clean + ("=" * (-len(clean) % 4))).encode("ascii"))
+
+
+def _hex_clean(val: str) -> str:
+    return re.sub(r"[^0-9a-fA-F]", "", str(val or "")).lower()
+
+
+def _b64u_to_hex(val: str) -> str:
+    try:
+        return _b64u_decode(val).hex().lower()
+    except Exception:
+        return ""
 
 
 def _parse_clearkey_map(all_keys: str = "", key_id: str = "", key: str = "") -> dict[str, str]:
@@ -1347,14 +1568,17 @@ def _fetch_key_url_clearkeys_sync(key_url: str) -> dict[str, str]:
     if not u.lower().startswith(("http://", "https://")) or not _is_safe_public_url(u):
         return {}
     try:
-        resp, _ = _http_open_with_cookies(u, {"User-Agent": TIVIMATE_SHORT_UA, "Accept": "*/*"}, timeout=8)
-        try:
-            raw = _read_resp_bytes(resp, 65536).decode("utf-8", errors="ignore")
-        finally:
-            resp.close()
-        return _parse_key_payload_text(raw)
+        status, raw, _, _, _ = _pool_fetch_all(
+            u,
+            {"User-Agent": TIVIMATE_SHORT_UA, "Accept": "*/*", "Connection": "keep-alive"},
+            timeout=4.0,
+            max_bytes=65536,
+        )
+        if 200 <= status < 400:
+            return _parse_key_payload_text(raw.decode("utf-8", errors="ignore"))
     except Exception:
-        return {}
+        pass
+    return {}
 
 
 def _category_sort_key(cat: str) -> tuple[int, str]:
@@ -1429,7 +1653,6 @@ def _normalize_plustv_list(raw_data) -> list[dict]:
             "short": re.sub(r"[^A-Za-z0-9]", "", name).upper()[:6] or f"CH{idx + 1}",
         })
 
-    # Keep original order within each category, sort categories like PlusTV chips
     parsed.sort(key=lambda c: _category_sort_key(c["cat"]))
     for num, c in enumerate(parsed, start=1):
         c["num"] = num
@@ -1440,20 +1663,20 @@ def _normalize_plustv_list(raw_data) -> list[dict]:
 def _fetch_plustv_api_sync() -> list[dict]:
     sep = "&" if "?" in PLUSTV_API_URL else "?"
     api_url = f"{PLUSTV_API_URL}{sep}v={int(time.time() * 1000)}"
-    req = urllib.request.Request(
+    status, raw, _, _, _ = _pool_fetch_all(
         api_url,
-        headers={
+        {
             "User-Agent": PLUSTV_UA,
             "Accept": "application/json",
             "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
         },
+        timeout=12.0,
+        max_bytes=8 * 1024 * 1024,
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        code = getattr(resp, "status", 200)
-        if code < 200 or code >= 400:
-            raise RuntimeError(f"HTTP {code}")
-        raw = _read_resp_bytes(resp, 8 * 1024 * 1024).decode("utf-8", errors="ignore")
-    data = json.loads(raw)
+    if status < 200 or status >= 400:
+        raise RuntimeError(f"HTTP {status}")
+    data = json.loads(raw.decode("utf-8", errors="ignore"))
     channels = _normalize_plustv_list(data)
     if not channels:
         raise RuntimeError("Empty channel list from PlusTV API")
@@ -1483,7 +1706,6 @@ async def sync_plustv_channels(force: bool = False) -> bool:
                 PLUSTV_META["last_error"] = ""
                 PLUSTV_META["sig"] = sig
                 if force:
-                    LIVE_TEMP_FAILS.clear()
                     LIVE_RESOLVE_CACHE.clear()
             await asyncio.to_thread(write_json, PLUSTV_CACHE_FILE, channels)
             if sig != old_sig or force:
@@ -1496,22 +1718,10 @@ async def sync_plustv_channels(force: bool = False) -> bool:
             return has_data
 
 
-def _prune_live_temp_fails():
-    now = time.time()
-    with _LIVE_LOCK:
-        expired = [k for k, exp in LIVE_TEMP_FAILS.items() if exp <= now]
-        for k in expired:
-            LIVE_TEMP_FAILS.pop(k, None)
-        if PLUSTV_CHANNELS and len(LIVE_TEMP_FAILS) >= len(PLUSTV_CHANNELS):
-            LIVE_TEMP_FAILS.clear()
-
-
 def get_plustv_channels_view() -> tuple[list[dict], list[str]]:
-    _prune_live_temp_fails()
     with _LIVE_LOCK:
         raw_list = list(PLUSTV_CHANNELS)
-        temp_fails = dict(LIVE_TEMP_FAILS)
-    cats_set = []
+    cats_set: list[str] = []
     seen_cats: set[str] = set()
     public_list: list[dict] = []
     for c in raw_list:
@@ -1519,7 +1729,6 @@ def get_plustv_channels_view() -> tuple[list[dict], list[str]]:
         if cat not in seen_cats:
             seen_cats.add(cat)
             cats_set.append(cat)
-        is_temp_off = c["id"] in temp_fails
         public_list.append({
             "num": c["num"],
             "id": c["id"],
@@ -1531,7 +1740,7 @@ def get_plustv_channels_view() -> tuple[list[dict], list[str]]:
             "type": c.get("type") or "hls",
             "has_drm": bool(c.get("has_drm")),
             "is_jio": bool(c.get("is_jio")),
-            "status": "offline" if is_temp_off else "online",
+            "status": "online",
         })
     cats_set.sort(key=_category_sort_key)
     return public_list, cats_set
@@ -1553,38 +1762,138 @@ def _find_plustv_channel(ref: str) -> Optional[dict]:
     return None
 
 
-def _detect_stream_type_sync(url: str, headers: dict[str, str]) -> tuple[str, str]:
-    low = str(url or "").lower()
-    if ".mpd" in low:
-        return "dash", ""
-    if ".m3u8" in low:
-        return "hls", ""
+def _call_one_jio_api(api_base: str, raw_id: str) -> tuple[Optional[dict], bool, str]:
+    api_url = f"{api_base}{quote(raw_id, safe='')}"
+    host = urlparse(api_base).hostname or api_base
+    try:
+        status, raw, _, _, _ = _pool_fetch_all(
+            api_url,
+            {
+                "User-Agent": JIO_UA,
+                "Accept": "application/json",
+                "Connection": "keep-alive",
+            },
+            timeout=PLUSTV_JIO_RACE_TIMEOUT,
+            max_bytes=524288,
+        )
+        if status < 200 or status >= 400:
+            return None, False, f"{host}: HTTP {status}"
+        txt = raw.decode("utf-8", errors="ignore").strip()
+        if not txt or txt.lower() == "null":
+            return None, False, f"{host}: empty"
+        parsed_json = json.loads(txt)
+        obj = None
+        if isinstance(parsed_json, list) and parsed_json and isinstance(parsed_json[0], dict):
+            obj = parsed_json[0]
+        elif isinstance(parsed_json, dict):
+            obj = parsed_json
+        if not obj:
+            return None, False, f"{host}: invalid JSON"
+        st = str(obj.get("status", "success")).lower()
+        if st in ("failure", "error"):
+            return None, False, f"{host}: {obj.get('message') or st}"
+        check_mpd = str(obj.get("mpd_url") or "").strip()
+        check_ready = str(obj.get("ready_to_use_link") or "").strip()
+        check_ck = str(obj.get("cookie") or "").strip()
+        has_url = (check_mpd and check_mpd.lower() != "null") or (check_ready and check_ready.lower() != "null")
+        if not has_url:
+            return None, False, f"{host}: missing stream URL"
+        has_ck = bool(check_ck and check_ck.lower() != "null")
+        return obj, has_ck, ""
+    except (TimeoutError, socket.timeout):
+        return None, False, f"{host}: timeout"
+    except Exception as exc:
+        return None, False, f"{host}: {str(exc)[:60]}"
+
+
+def _race_jio_apis_sync(raw_id: str) -> tuple[Optional[dict], list[str]]:
+    """Query all Jio worker APIs concurrently; return first URL+cookie winner immediately."""
+    futs = [_LIVE_API_POOL.submit(_call_one_jio_api, base, raw_id) for base in PLUSTV_JIO_APIS]
+    fallback_obj = None
+    errors: list[str] = []
+    try:
+        for fut in as_completed(futs, timeout=PLUSTV_JIO_RACE_TIMEOUT + 0.6):
+            try:
+                obj, has_ck, err = fut.result()
+            except Exception as exc:
+                errors.append(str(exc)[:60])
+                continue
+            if obj is not None:
+                if has_ck:
+                    for other in futs:
+                        if other is not fut and not other.done():
+                            other.cancel()
+                    return obj, errors
+                if fallback_obj is None:
+                    fallback_obj = obj
+            elif err:
+                errors.append(err)
+    except Exception:
+        errors.append("Jio API timeout")
+    return fallback_obj, errors
+
+
+def _ext_stream_hint(url: str) -> str:
+    path_low = urlparse(str(url or "")).path.lower()
+    if path_low.endswith(".mpd") or ".mpd" in path_low:
+        return "dash"
+    if path_low.endswith(".m3u8") or ".m3u8" in path_low:
+        return "hls"
+    return ""
+
+
+def _detect_stream_type_sync(url: str, headers: dict[str, str], timeout: float = 4.0) -> tuple[str, str]:
+    hint = _ext_stream_hint(url)
+    if hint:
+        return hint, ""
     if not _is_safe_public_url(url):
         return "unknown", "Blocked unsafe upstream URL"
+    resp = None
+    conn = None
+    key = None
+    clean_eof = False
     try:
-        resp, _ = _http_open_with_cookies(url, headers, timeout=10)
-        try:
-            ctype = str(resp.headers.get("Content-Type") or "").lower()
-            if "dash+xml" in ctype:
-                return "dash", ""
-            if "mpegurl" in ctype:
-                return "hls", ""
-            sample = _read_resp_bytes(resp, 16384).decode("utf-8", errors="ignore").lstrip("\ufeff").strip()
-            if sample.startswith("#EXTM3U"):
-                return "hls", ""
-            if "<MPD" in sample or "urn:mpeg:dash" in sample:
-                return "dash", ""
-            low_s = sample.lower()
-            if low_s.startswith("<!doctype html") or low_s.startswith("<html"):
-                return "unknown", "Stream URL returned HTML instead of a media manifest"
-        finally:
-            resp.close()
+        resp, conn, key, final_u, _ = _pool_request_open(url, headers, timeout=timeout, method="GET")
+        status = int(resp.status)
+        if status >= 400:
+            return "unknown", f"Upstream HTTP {status}"
+        f_hint = _ext_stream_hint(final_u)
+        if f_hint:
+            return f_hint, ""
+        ctype = str(resp.getheader("Content-Type") or "").lower()
+        if "dash+xml" in ctype:
+            return "dash", ""
+        if "mpegurl" in ctype:
+            return "hls", ""
+        sample_raw = resp.read(8192)
+        if len(sample_raw) < 8192:
+            clean_eof = True
+        enc = str(resp.getheader("Content-Encoding") or "").lower()
+        if "gzip" in enc or sample_raw.startswith(b"\x1f\x8b"):
+            try:
+                sample_raw = gzip.decompress(sample_raw)
+            except Exception:
+                pass
+        sample = sample_raw.decode("utf-8", errors="ignore").lstrip("\ufeff").strip()
+        if sample.startswith("#EXTM3U"):
+            return "hls", ""
+        if "<MPD" in sample or "urn:mpeg:dash" in sample:
+            return "dash", ""
+        low_s = sample.lower()
+        if low_s.startswith("<!doctype html") or low_s.startswith("<html"):
+            return "unknown", "Upstream returned HTML instead of stream"
+        return "hls", ""
+    except (TimeoutError, socket.timeout):
+        return "unknown", "Manifest detect timeout"
     except Exception as exc:
-        return "unknown", str(exc)[:140]
-    return "hls", ""
+        return "unknown", str(exc)[:100]
+    finally:
+        if key is not None and conn is not None and resp is not None:
+            _pool_release(key, conn, resp, clean_eof)
 
 
 def _resolve_plustv_channel_sync(ch: dict) -> dict:
+    t0 = time.monotonic()
     ch_id = ch["id"]
     raw_id = str(ch.get("raw_id") or "").strip()
     intent_url = str(ch.get("url") or "").strip()
@@ -1594,8 +1903,8 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     low_w = working_url.lower()
     is_jio_official = ("jiotvpllive" in low_w) or ("jiotvmblive" in low_w)
     is_sunnxt = "sunnxt.com" in low_w
-    is_m3u8_direct = ".m3u8" in low_w
-    is_mpd_hint = (".mpd" in low_w) or ("workers.dev" in low_w) or ("/mpd/" in low_w)
+    is_m3u8_direct = _ext_stream_hint(working_url) == "hls"
+    is_mpd_hint = (_ext_stream_hint(working_url) == "dash") or ("workers.dev" in low_w) or ("/mpd/" in low_w)
     is_jio_api = bool(raw_id) and ("jio.com" in intent_url.lower())
 
     active_cookie = _merge_cookie_strings(ch.get("cookie", ""), pipe_meta.get("cookie", ""))
@@ -1611,46 +1920,11 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     license_url = ""
     clear_keys: dict[str, str] = {}
     jio_api_ok = False
+    jio_errors: list[str] = []
+    redirect_error = ""
 
     if is_jio_api:
-        best_obj = None
-        fallback_obj = None
-        for api_base in PLUSTV_JIO_APIS:
-            api_url = f"{api_base}{quote(raw_id, safe='')}"
-            try:
-                resp, _ = _http_open_with_cookies(api_url, {"User-Agent": JIO_UA, "Accept": "application/json"}, timeout=10)
-                try:
-                    raw = _read_resp_bytes(resp, 524288).decode("utf-8", errors="ignore").strip()
-                finally:
-                    resp.close()
-                if not raw or raw.lower() == "null":
-                    continue
-                parsed_json = json.loads(raw)
-                temp_obj = None
-                if isinstance(parsed_json, list) and parsed_json and isinstance(parsed_json[0], dict):
-                    temp_obj = parsed_json[0]
-                elif isinstance(parsed_json, dict):
-                    temp_obj = parsed_json
-                if not temp_obj:
-                    continue
-                status = str(temp_obj.get("status", "success")).lower()
-                if status in ("failure", "error"):
-                    continue
-                check_mpd = str(temp_obj.get("mpd_url") or "").strip()
-                check_ready = str(temp_obj.get("ready_to_use_link") or "").strip()
-                check_ck = str(temp_obj.get("cookie") or "").strip()
-                has_url = (check_mpd and check_mpd.lower() != "null") or (check_ready and check_ready.lower() != "null")
-                if not has_url:
-                    continue
-                if check_ck and check_ck.lower() != "null":
-                    best_obj = temp_obj
-                    break
-                if fallback_obj is None:
-                    fallback_obj = temp_obj
-            except Exception as exc:
-                print(f"[Jio API failed] {api_url}: {exc}")
-
-        data_obj = best_obj or fallback_obj
+        data_obj, jio_errors = _race_jio_apis_sync(raw_id)
         if data_obj:
             jio_api_ok = True
             api_ck = str(data_obj.get("cookie") or "").strip()
@@ -1713,27 +1987,33 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
             active_cookie = _extract_hdnea(final_url)
 
     else:
-        # Other .mpd / workers.dev / /mpd/ — follow redirect using TiviMate UA
+        # Other .mpd / workers.dev / /mpd/ — follow redirect hops using TiviMate UA
         if _is_safe_public_url(working_url):
+            resp = None
+            conn = None
+            key = None
             try:
-                resp, hop_ck = _http_open_with_cookies(
+                resp, conn, key, redirected, hop_ck = _pool_request_open(
                     working_url,
-                    {"User-Agent": TIVIMATE_SHORT_UA, "Accept": "*/*"},
-                    timeout=10,
+                    {"User-Agent": TIVIMATE_SHORT_UA, "Accept": "*/*", "Connection": "keep-alive"},
+                    timeout=4.5,
+                    method="GET",
                 )
-                try:
-                    redirected = resp.geturl() or working_url
-                    final_url = redirected
-                    hd = _extract_hdnea(redirected)
-                    if hd:
-                        active_cookie = hd
-                    elif hop_ck:
-                        active_cookie = _merge_cookie_strings(active_cookie, hop_ck)
-                finally:
-                    resp.close()
-            except Exception as exc:
-                print(f"[Redirect resolve error] {ch_id}: {exc}")
+                final_url = redirected
+                hd = _extract_hdnea(redirected)
+                if hd:
+                    active_cookie = hd
+                elif hop_ck:
+                    active_cookie = _merge_cookie_strings(active_cookie, hop_ck)
+            except (TimeoutError, socket.timeout):
+                redirect_error = "Redirect timeout"
                 final_url = working_url
+            except Exception as exc:
+                redirect_error = str(exc)[:80]
+                final_url = working_url
+            finally:
+                if key is not None and conn is not None and resp is not None:
+                    _pool_release(key, conn, resp, False)
 
     if not clear_keys and not license_url and not is_m3u8_direct:
         clear_keys = _parse_clearkey_map(all_keys, intent_kid, intent_key)
@@ -1762,15 +2042,17 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     with _LIVE_LOCK:
         LIVE_SESSIONS[ch_id] = session
 
-    req_headers = _build_live_headers(final_url, session)
-    base_type, detect_err = _detect_stream_type_sync(final_url, req_headers)
-    if base_type == "unknown" and alt_url:
-        alt_type, alt_err = _detect_stream_type_sync(alt_url, req_headers)
-        if alt_type in ("dash", "hls"):
-            final_url = alt_url
-            base_type, detect_err = alt_type, ""
-    if base_type == "unknown":
-        base_type = "dash" if (is_mpd_hint or ".mpd" in final_url.lower() or clear_keys or license_url) else "hls"
+    base_type = _ext_stream_hint(final_url)
+    detect_err = ""
+    if not base_type:
+        # Only sniff unknown URLs without .m3u8/.mpd extension
+        if is_mpd_hint or clear_keys or license_url:
+            base_type = "dash"
+        else:
+            req_headers = _build_live_headers(final_url, session)
+            base_type, detect_err = _detect_stream_type_sync(final_url, req_headers, timeout=4.0)
+            if base_type == "unknown":
+                base_type = "dash" if (is_mpd_hint or clear_keys or license_url) else "hls"
 
     stream_type = "dash-clearkey" if (base_type == "dash" and (clear_keys or license_url)) else base_type
     low_final = final_url.lower()
@@ -1790,7 +2072,15 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
     proxy_path = f"/api/live/proxy?sid={sid_enc}&u={_b64u_encode(final_url.encode('utf-8'))}"
     license_proxy_path = f"/api/live/license/{sid_enc}" if license_url else ""
     refresh_sec = LIVE_REFRESH_JIO_SEC if is_jio_final else LIVE_REFRESH_OTHER_SEC
+    warning = ""
+    if is_jio_api and not jio_api_ok and jio_errors:
+        warning = "Jio API failed: " + "; ".join(jio_errors[:2])
+    elif redirect_error:
+        warning = redirect_error
+    elif detect_err:
+        warning = detect_err
 
+    resolve_ms = int((time.monotonic() - t0) * 1000)
     return {
         "ok": True,
         "id": ch_id,
@@ -1807,7 +2097,9 @@ def _resolve_plustv_channel_sync(ch: dict) -> dict:
         "refresh_sec": refresh_sec,
         "is_jio": is_jio_final,
         "jio_api_ok": jio_api_ok,
-        "detect_warning": detect_err,
+        "jio_errors": jio_errors,
+        "resolve_ms": resolve_ms,
+        "warning": warning,
     }
 
 
@@ -1884,25 +2176,29 @@ def _rewrite_mpd_xml(xml_text: str, manifest_url: str, sid_enc: str) -> str:
     if parsed.query:
         manifest_dir += f"?{parsed.query}"
 
-    # 1. Rewrite existing <BaseURL>...</BaseURL> entries verbatim (preserving XML namespaces)
+    # Rewrite <BaseURL> tags even when they carry attributes (e.g. serviceLocation="...")
     def _repl_baseurl(m):
-        inner = html.unescape(m.group(1).strip())
+        open_tag, inner_raw, close_tag = m.group(1), m.group(2), m.group(3)
+        inner = html.unescape(inner_raw.strip())
         if not inner or inner.startswith("/api/live/"):
             return m.group(0)
         abs_u = urljoin(manifest_url, inner)
         proxied = _make_mpd_dir_proxy_url(abs_u, sid_enc)
-        return f"<BaseURL>{html.escape(proxied, quote=False)}</BaseURL>"
+        return f"{open_tag}{html.escape(proxied, quote=False)}{close_tag}"
 
-    out = re.sub(r"<BaseURL>(.*?)</BaseURL>", _repl_baseurl, xml_text, flags=re.IGNORECASE | re.DOTALL)
+    out = re.sub(
+        r"(<BaseURL\b[^>]*>)(.*?)(</BaseURL>)",
+        _repl_baseurl,
+        xml_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
 
-    # 2. Rewrite absolute or root-relative URLs inside initialization/media/sourceURL
     out = re.sub(
         r'\b(initialization|media|sourceURL)="([^"]+)"',
         lambda m: f'{m.group(1)}="{_rewrite_mpd_attr_url(m.group(2), manifest_url, sid_enc)}"',
         out,
     )
 
-    # 3. Inject top-level <BaseURL> right after <MPD ...> if none exists before first <Period>
     period_match = re.search(r"<Period\b", out, flags=re.IGNORECASE)
     head_slice = out[: period_match.start()] if period_match else out
     if "<baseurl" not in head_slice.lower():
@@ -1930,34 +2226,34 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
 
     sid_enc = quote(ch["id"], safe="")
     loop = asyncio.get_running_loop()
+    method = "HEAD" if request.method == "HEAD" else "GET"
 
     def _open():
-        try:
-            return _http_open_with_cookies(target_url, req_headers, timeout=12, method="HEAD" if request.method == "HEAD" else "GET")
-        except urllib.error.HTTPError as e:
-            if allow_alt_fallback and e.code in (403, 404) and session.get("alt_url"):
-                alt_u = session["alt_url"]
-                if _is_safe_public_url(alt_u):
-                    alt_h = _build_live_headers(alt_u, session, default_cookie=ch.get("cookie", ""))
-                    if range_hdr:
-                        alt_h["Range"] = range_hdr
-                    return _http_open_with_cookies(alt_u, alt_h, timeout=12, method="HEAD" if request.method == "HEAD" else "GET")
-            raise
+        resp, conn, key, final_u, hop_ck = _pool_request_open(target_url, req_headers, timeout=6.5, method=method)
+        if allow_alt_fallback and resp.status in (403, 404) and session.get("alt_url"):
+            alt_u = session["alt_url"]
+            if _is_safe_public_url(alt_u):
+                _pool_release(key, conn, resp, False)
+                alt_h = _build_live_headers(alt_u, session, default_cookie=ch.get("cookie", ""))
+                if range_hdr:
+                    alt_h["Range"] = range_hdr
+                return _pool_request_open(alt_u, alt_h, timeout=6.5, method=method)
+        return resp, conn, key, final_u, hop_ck
 
     try:
-        resp, hop_ck = await asyncio.to_thread(_open)
-    except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=e.code if 400 <= e.code <= 599 else 502, detail=f"Upstream HTTP {e.code}")
+        resp, conn, pool_key, final_u, hop_ck = await asyncio.to_thread(_open)
+    except (TimeoutError, socket.timeout):
+        raise HTTPException(status_code=504, detail="Upstream timeout")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Upstream unreachable: {str(exc)[:100]}")
+        raise HTTPException(status_code=502, detail=f"Upstream unreachable: {str(exc)[:90]}")
 
-    final_u = resp.geturl() or target_url
-    status_code = int(getattr(resp, "status", 200))
-    ctype = str(resp.headers.get("Content-Type") or "").strip()
+    status_code = int(resp.status)
+    ctype = str(resp.getheader("Content-Type") or "").strip()
     low_ctype = ctype.lower()
     low_final = final_u.lower().split("?", 1)[0]
 
-    # Save fresh redirect cookie if upstream returned one
     hd = _extract_hdnea(final_u)
     new_ck = _merge_cookie_strings(session.get("cookie", ""), hd or hop_ck)
     if new_ck and new_ck != session.get("cookie", ""):
@@ -1965,15 +2261,21 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
             if ch["id"] in LIVE_SESSIONS:
                 LIVE_SESSIONS[ch["id"]]["cookie"] = new_ck
 
+    if status_code >= 400:
+        _pool_release(pool_key, conn, resp, False)
+        if status_code == 403:
+            raise HTTPException(status_code=403, detail="Upstream HTTP 403 (Blocked / Geo-block / Token expired)")
+        raise HTTPException(status_code=status_code if 400 <= status_code <= 599 else 502, detail=f"Upstream HTTP {status_code}")
+
     if request.method == "HEAD":
         hdrs = {"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
         if ctype:
             hdrs["Content-Type"] = ctype
         for hk in ("Content-Length", "Content-Range", "Accept-Ranges"):
-            hv = resp.headers.get(hk)
+            hv = resp.getheader(hk)
             if hv:
                 hdrs[hk] = hv
-        resp.close()
+        _pool_release(pool_key, conn, resp, True)
         return Response(status_code=status_code, headers=hdrs)
 
     is_m3u8 = ("mpegurl" in low_ctype) or low_final.endswith(".m3u8")
@@ -1983,22 +2285,40 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
     if not is_m3u8 and not is_mpd:
         try:
             first_chunk = await asyncio.to_thread(resp.read, 4096)
+        except (TimeoutError, socket.timeout):
+            _pool_release(pool_key, conn, resp, False)
+            raise HTTPException(status_code=504, detail="Upstream read timeout")
         except Exception:
-            resp.close()
+            _pool_release(pool_key, conn, resp, False)
             raise HTTPException(status_code=502, detail="Upstream read error")
-        sniff_txt = first_chunk[:512].decode("utf-8", errors="ignore").lstrip("\ufeff").strip()
+        sniff_raw = first_chunk[:512]
+        if sniff_raw.startswith(b"\x1f\x8b"):
+            try:
+                sniff_raw = gzip.decompress(first_chunk)
+            except Exception:
+                pass
+        sniff_txt = sniff_raw.decode("utf-8", errors="ignore").lstrip("\ufeff").strip()
         if sniff_txt.startswith("#EXTM3U"):
             is_m3u8 = True
         elif "<MPD" in sniff_txt or "urn:mpeg:dash" in sniff_txt:
             is_mpd = True
 
     if is_m3u8 or is_mpd:
+        clean_eof = False
         try:
-            rest = await asyncio.to_thread(resp.read, LIVE_MANIFEST_MAX_BYTES)
-        finally:
-            resp.close()
-        raw_bytes = first_chunk + rest
-        enc = str(resp.headers.get("Content-Encoding") or "").lower()
+            rem = max(0, LIVE_MANIFEST_MAX_BYTES - len(first_chunk))
+            rest = await asyncio.to_thread(resp.read, rem + 1)
+            raw_bytes = first_chunk + rest
+            if len(raw_bytes) <= LIVE_MANIFEST_MAX_BYTES:
+                clean_eof = True
+            else:
+                raw_bytes = raw_bytes[:LIVE_MANIFEST_MAX_BYTES]
+        except Exception:
+            _pool_release(pool_key, conn, resp, False)
+            raise HTTPException(status_code=502, detail="Manifest read error")
+        _pool_release(pool_key, conn, resp, clean_eof)
+
+        enc = str(resp.getheader("Content-Encoding") or "").lower()
         if "gzip" in enc or raw_bytes.startswith(b"\x1f\x8b"):
             try:
                 raw_bytes = gzip.decompress(raw_bytes)
@@ -2021,18 +2341,26 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
             headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
         )
 
-    # Binary media segment / init segment / AES key — bounded streaming pump
     resp_headers = {"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
     if ctype:
         resp_headers["Content-Type"] = ctype
     for hk in ("Content-Length", "Content-Range", "Accept-Ranges", "Content-Encoding"):
-        hv = resp.headers.get(hk)
+        hv = resp.getheader(hk)
         if hv:
             resp_headers[hk] = hv
 
     async def seg_gen():
         stop_ev = threading.Event()
+        release_lock = threading.Lock()
+        released = {"done": False}
         q: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=LIVE_PROXY_QUEUE_MAX)
+
+        def _finish(clean_eof: bool):
+            with release_lock:
+                if released["done"]:
+                    return
+                released["done"] = True
+            _pool_release(pool_key, conn, resp, clean_eof)
 
         def _drain():
             while not q.empty():
@@ -2042,10 +2370,12 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
                     break
 
         def _pump():
+            eof_ok = False
             try:
                 while not stop_ev.is_set() and not SYSTEM_STOPPED:
                     chunk = resp.read(LIVE_PROXY_CHUNK_SIZE)
                     if not chunk:
+                        eof_ok = True
                         break
                     fut = asyncio.run_coroutine_threadsafe(q.put(chunk), loop)
                     while not fut.done():
@@ -2060,12 +2390,9 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
             except Exception:
                 pass
             finally:
+                _finish(eof_ok and not stop_ev.is_set() and not SYSTEM_STOPPED)
                 try:
                     asyncio.run_coroutine_threadsafe(q.put(None), loop).result(timeout=2)
-                except Exception:
-                    pass
-                try:
-                    resp.close()
                 except Exception:
                     pass
 
@@ -2092,10 +2419,7 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
         finally:
             stop_ev.set()
             _drain()
-            try:
-                resp.close()
-            except Exception:
-                pass
+            _finish(False)
 
     return StreamingResponse(
         seg_gen(),
@@ -2105,13 +2429,75 @@ async def _proxy_live_url(target_url: str, sid: str, request: Request, allow_alt
     )
 
 
+def _diagnose_channel_sync(ch: dict) -> dict:
+    t0 = time.monotonic()
+    resolved = _resolve_plustv_channel_sync(ch)
+    t_res = time.monotonic()
+    target_url = resolved.get("direct_url") or ""
+    with _LIVE_LOCK:
+        session = dict(LIVE_SESSIONS.get(ch["id"]) or {})
+    manifest_url = session.get("manifest_url") or target_url
+    diag = {
+        "id": ch["id"],
+        "num": ch["num"],
+        "name": ch["name"],
+        "cat": ch.get("cat") or "General",
+        "is_jio": resolved["is_jio"],
+        "jio_api_ok": resolved["jio_api_ok"],
+        "jio_errors": resolved["jio_errors"],
+        "type": resolved["type"],
+        "prefer_proxy": resolved["prefer_proxy"],
+        "clear_key_count": len(resolved.get("clear_keys") or {}),
+        "has_license_url": bool(resolved.get("license_proxy_path")),
+        "has_cookie": bool(session.get("cookie")),
+        "manifest_host": urlparse(manifest_url).hostname or "",
+        "resolve_ms": int((t_res - t0) * 1000),
+        "manifest_ms": 0,
+        "upstream_status": 0,
+        "upstream_ctype": "",
+        "manifest_kind": "unknown",
+        "warning": resolved.get("warning") or "",
+        "error": "",
+    }
+    if not manifest_url:
+        diag["error"] = "No manifest URL resolved"
+        diag["total_ms"] = int((time.monotonic() - t0) * 1000)
+        return diag
+    try:
+        hdrs = _build_live_headers(manifest_url, session, default_cookie=ch.get("cookie", ""))
+        status, raw, r_hdrs, final_u, _ = _pool_fetch_all(manifest_url, hdrs, timeout=6.0, max_bytes=16384)
+        diag["manifest_ms"] = int((time.monotonic() - t_res) * 1000)
+        diag["upstream_status"] = status
+        diag["upstream_ctype"] = r_hdrs.get("content-type", "")
+        diag["manifest_host"] = urlparse(final_u).hostname or diag["manifest_host"]
+        txt = raw.decode("utf-8", errors="ignore").lstrip("\ufeff").strip()
+        if txt.startswith("#EXTM3U"):
+            diag["manifest_kind"] = "hls"
+        elif "<MPD" in txt or "urn:mpeg:dash" in txt:
+            diag["manifest_kind"] = "dash"
+        elif txt.lower().startswith(("<!doctype html", "<html")):
+            diag["manifest_kind"] = "html"
+        if status == 403:
+            diag["error"] = "HTTP 403 from upstream (geo-block / header / expired token)"
+        elif status >= 400:
+            diag["error"] = f"HTTP {status} from upstream"
+    except (TimeoutError, socket.timeout):
+        diag["manifest_ms"] = int((time.monotonic() - t_res) * 1000)
+        diag["error"] = "Upstream manifest timeout"
+    except Exception as exc:
+        diag["manifest_ms"] = int((time.monotonic() - t_res) * 1000)
+        diag["error"] = str(exc)[:140]
+    diag["total_ms"] = int((time.monotonic() - t0) * 1000)
+    return diag
+
+
 def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
     chans, cats = get_plustv_channels_view()
     with _LIVE_LOCK:
         src = PLUSTV_META.get("source", "none")
         last_sync = float(PLUSTV_META.get("last_sync") or 0.0)
         last_err = str(PLUSTV_META.get("last_error") or "")
-        temp_skip_cnt = len(LIVE_TEMP_FAILS)
+        cached_resolves = len(LIVE_RESOLVE_CACHE)
 
     cat_counts: dict[str, int] = {}
     for c in chans:
@@ -2129,7 +2515,7 @@ def build_ystream_dashboard() -> tuple[str, InlineKeyboardMarkup]:
     msg_lines = [
         "<b>📺 YStream — +PlusTV Auto-Sync</b>",
         f"Source: <code>{src_label}</code>  |  Updated: <code>{fmt_ago(last_sync)}</code>",
-        f"Channels: <code>{len(chans)}</code>  |  Categories: <code>{len(cats)}</code>  |  Temp Skipped: <code>{temp_skip_cnt}</code>",
+        f"Channels: <code>{len(chans)}</code>  |  Categories: <code>{len(cats)}</code>  |  Cached: <code>{cached_resolves}</code>",
         f"<pre>{html.escape(chr(10).join(rows))}</pre>",
     ]
     if last_err:
@@ -2513,7 +2899,6 @@ async def zero_idle_recovery_loop():
         try:
             if SYSTEM_STOPPED:
                 continue
-            _prune_live_temp_fails()
             with _LIVE_LOCK:
                 need_sync = (not PLUSTV_CHANNELS) or ((time.time() - float(PLUSTV_META.get("last_sync") or 0.0)) >= PLUSTV_CACHE_TTL)
             if need_sync:
@@ -3070,11 +3455,10 @@ async def handle_direct_link_add(msg: Message, url: str):
 async def build_status_html() -> str:
     devices, (chans, cats), yp_items = get_devices_ordered(), get_plustv_channels_view(), get_library_items()
     dev_online = sum(1 for d in devices if d.get("is_online"))
-    ch_working = sum(1 for c in chans if c.get("status") == "online")
-    ch_temp_skip = len(chans) - ch_working
     with _LIVE_LOCK:
         src = PLUSTV_META.get("source", "none")
         last_sync = float(PLUSTV_META.get("last_sync") or 0.0)
+        cached_resolves = len(LIVE_RESOLVE_CACHE)
     yp_working = sum(1 for m in yp_items if m.get("status") != "error")
     _, blk_bytes = await asyncio.to_thread(get_cache_stats_sync)
     sys_info = await asyncio.to_thread(get_sys_stats)
@@ -3097,7 +3481,7 @@ async def build_status_html() -> str:
         "<pre>" + html.escape("\n".join([
             f"Source                : {'npoint.io Live' if src == 'api' else ('Cache' if src == 'cache' else 'Empty')}",
             f"Total Channels        : {len(chans)} ({len(cats)} cats)",
-            f"Active / Temp Skipped : {ch_working} / {ch_temp_skip}",
+            f"Cached Resolves       : {cached_resolves}",
             f"Last Sync             : {fmt_ago(last_sync)}",
         ])) + "</pre>\n",
         "<b>C. YPlay Statistics</b>",
@@ -3518,6 +3902,8 @@ async def shutdown():
         t.cancel()
     for jid in list(ingest_jobs.keys()):
         cleanup_ingest_job(jid)
+    _LIVE_CONN_POOL.close_all()
+    _LIVE_API_POOL.shutdown(wait=False)
     _DISK_WRITE_POOL.shutdown(wait=False)
     try:
         await tg_client.stop()
@@ -3557,6 +3943,7 @@ async def api_diag():
         ptv_src = PLUSTV_META.get("source", "none")
         ptv_sync = PLUSTV_META.get("last_sync", 0.0)
         ptv_err = PLUSTV_META.get("last_error", "")
+        cached_resolves = len(LIVE_RESOLVE_CACHE)
     return {
         "tgcrypto": TGCRYPTO_OK,
         "max_concurrent_transmissions": LAST_DIAG.get("max_concurrent_transmissions", 1),
@@ -3569,6 +3956,7 @@ async def api_diag():
         "plustv_count": len(PLUSTV_CHANNELS),
         "plustv_source": ptv_src,
         "plustv_last_sync": ptv_sync,
+        "plustv_cached_resolves": cached_resolves,
         "plustv_error": ptv_err,
         "last_stream": LAST_DIAG,
         "sys": await asyncio.to_thread(get_sys_stats),
@@ -3676,9 +4064,18 @@ async def api_channel_report_error(num: int):
     ch = _find_plustv_channel(str(num))
     if ch:
         with _LIVE_LOCK:
-            LIVE_TEMP_FAILS[ch["id"]] = time.time() + PLUSTV_TEMP_FAIL_TTL
             LIVE_RESOLVE_CACHE.pop(ch["id"], None)
-    return {"ok": True, "num": num, "status": "temp_offline"}
+    return {"ok": True, "num": num, "status": "online"}
+
+
+@app.get("/api/live/test/{channel_id}")
+async def api_live_test(channel_id: str):
+    if not PLUSTV_CHANNELS:
+        await sync_plustv_channels(force=False)
+    ch = _find_plustv_channel(unquote(channel_id))
+    if not ch:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    return await asyncio.to_thread(_diagnose_channel_sync, ch)
 
 
 @app.get("/api/live/resolve/{channel_id}")
@@ -3701,7 +4098,6 @@ async def api_live_resolve(channel_id: str, refresh: int = 0):
 
     payload = await asyncio.to_thread(_resolve_plustv_channel_sync, ch)
     with _LIVE_LOCK:
-        LIVE_TEMP_FAILS.pop(ch_id, None)
         LIVE_RESOLVE_CACHE[ch_id] = {"ts": time.time(), "payload": payload}
     return payload
 
@@ -3731,16 +4127,9 @@ async def api_live_mpd_proxy(sid: str, base_b64: str, rel_path: str, request: Re
 
     clean_base = f"{parsed_base.scheme}://{parsed_base.netloc}{parsed_base.path}"
     target_url = urljoin(clean_base, rel_path) if rel_path else clean_base
-    req_q = str(request.url.query or "").strip()
-    if req_q and parsed_base.query:
-        merged_q = dict(parse_qs(parsed_base.query, keep_blank_values=True))
-        merged_q.update(parse_qs(req_q, keep_blank_values=True))
-        q_parts = [f"{quote(k, safe='')}={quote(vs[-1], safe='')}" for k, vs in merged_q.items() if vs]
-        target_url = f"{target_url}?{'&'.join(q_parts)}"
-    elif req_q:
-        target_url = f"{target_url}?{req_q}"
-    elif parsed_base.query:
-        target_url = f"{target_url}?{parsed_base.query}"
+    merged_q = _merge_raw_queries(parsed_base.query, str(request.url.query or ""))
+    if merged_q:
+        target_url = f"{target_url}?{merged_q}"
 
     return await _proxy_live_url(target_url, sid, request, allow_alt_fallback=False)
 
@@ -3770,24 +4159,19 @@ async def api_live_license_proxy(channel_id: str, request: Request):
     headers = _build_live_headers(lic_url, session, default_cookie=ch.get("cookie", ""))
     headers["Content-Type"] = request.headers.get("content-type") or "application/json"
 
-    def _call():
-        resp, _ = _http_open_with_cookies(lic_url, headers, timeout=10, method="POST", body=body or b"{}")
-        try:
-            return int(getattr(resp, "status", 200)), _read_resp_bytes(resp, 65536), str(resp.headers.get("Content-Type") or "application/json")
-        finally:
-            resp.close()
-
     try:
-        code, data, ctype = await asyncio.to_thread(_call)
-    except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=e.code if 400 <= e.code <= 599 else 502, detail=f"License HTTP {e.code}")
+        code, data, r_hdrs, _, _ = await asyncio.to_thread(
+            _pool_fetch_all, lic_url, headers, 6.0, "POST", body or b"{}", 65536
+        )
+    except (TimeoutError, socket.timeout):
+        raise HTTPException(status_code=504, detail="License timeout")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"License error: {str(exc)[:100]}")
 
     return Response(
         content=data,
         status_code=code,
-        media_type=ctype,
+        media_type=r_hdrs.get("content-type") or "application/json",
         headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
     )
 
