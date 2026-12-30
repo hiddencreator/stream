@@ -239,6 +239,177 @@
       border-color: #ffffff !important;
     }
 
+    /* Live TV App-Install Gate (Website Browser Only) */
+    .app-gate {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 24;
+      background: radial-gradient(ellipse at 50% 0%, #161d2b 0%, #090c13 58%, #04060a 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      overflow-y: auto;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s var(--ease-out);
+    }
+
+    .app-gate.show { opacity: 1; pointer-events: auto; }
+
+    .app-gate-card {
+      max-width: 440px;
+      width: 100%;
+      background: linear-gradient(180deg, #151923 0%, #0c0f16 100%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 20px;
+      padding: 28px 24px;
+      text-align: center;
+    }
+
+    .app-gate-icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 14px;
+      border-radius: 16px;
+      background: rgba(229, 9, 20, 0.14);
+      border: 1.5px solid rgba(229, 9, 20, 0.42);
+      color: #ff4752;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .app-gate-badge {
+      display: inline-block;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: #fca5a5;
+      background: rgba(229, 9, 20, 0.16);
+      border: 1px solid rgba(229, 9, 20, 0.34);
+      padding: 3px 11px;
+      border-radius: 99px;
+      margin-bottom: 10px;
+    }
+
+    .app-gate-title {
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: #f8fafc;
+      letter-spacing: -0.2px;
+      line-height: 1.25;
+    }
+
+    .app-gate-desc {
+      font-size: 0.85rem;
+      color: #94a3b8;
+      margin-top: 8px;
+      line-height: 1.46;
+    }
+
+    .app-gate-status {
+      margin-top: 10px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: #cbd5e1;
+      line-height: 1.35;
+    }
+
+    .app-gate-status.is-err { color: #fca5a5; }
+    .app-gate-status.is-ok { color: #86efac; }
+
+    .app-gate-actions {
+      margin-top: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .app-gate-btn {
+      background: rgba(255, 255, 255, 0.12);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 11px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out), transform 0.1s ease;
+    }
+
+    .app-gate-btn.primary {
+      background: #e50914;
+      border-color: #e50914;
+    }
+
+    .app-gate-btn:hover,
+    .app-gate-btn:focus,
+    .app-gate-btn:focus-visible {
+      background: rgba(255, 255, 255, 0.24) !important;
+      border-color: #ffffff !important;
+    }
+
+    .app-gate-btn.primary:hover,
+    .app-gate-btn.primary:focus,
+    .app-gate-btn.primary:focus-visible {
+      background: #ff1e29 !important;
+      border-color: #ffffff !important;
+    }
+
+    .app-gate-btn:active { transform: scale(0.96); }
+
+    .drawer-install-banner {
+      background: linear-gradient(135deg, rgba(229, 9, 20, 0.18) 0%, rgba(21, 25, 35, 0.92) 100%);
+      border: 1px solid rgba(229, 9, 20, 0.38);
+      border-radius: 13px;
+      padding: 12px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .dib-text { min-width: 0; flex: 1; }
+    .dib-title { font-size: 0.82rem; font-weight: 800; color: #f8fafc; line-height: 1.25; }
+    .dib-sub { font-size: 0.7rem; color: #cbd5e1; margin-top: 2px; line-height: 1.28; }
+
+    .dib-btn {
+      background: #e50914;
+      border: 1.5px solid #e50914;
+      color: #fff;
+      padding: 7px 12px;
+      border-radius: 9px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out), transform 0.1s ease;
+    }
+
+    .dib-btn:hover,
+    .dib-btn:focus,
+    .dib-btn:focus-visible {
+      background: #ff1e29 !important;
+      border-color: #ffffff !important;
+    }
+
+    .dib-btn:active { transform: scale(0.96); }
+
     .launch-screen {
       position: fixed;
       top: 0;
@@ -1465,6 +1636,18 @@
     body.mobile-portrait .err-actions { margin-top: 9px; gap: 7px; }
     body.mobile-portrait .err-btn { padding: 5px 12px; font-size: 0.73rem; }
 
+    body.mobile-portrait .app-gate { padding: 8px 10px; }
+    body.mobile-portrait .app-gate-card { padding: 11px 13px; border-radius: 13px; }
+    body.mobile-portrait .app-gate-icon { width: 32px; height: 32px; border-radius: 9px; margin: 0 auto 6px; }
+    body.mobile-portrait .app-gate-icon svg { width: 17px; height: 17px; }
+    body.mobile-portrait .app-gate-badge { display: none; }
+    body.mobile-portrait .app-gate-title { font-size: 0.88rem; }
+    body.mobile-portrait .app-gate-desc { font-size: 0.7rem; margin-top: 4px; line-height: 1.32; }
+    body.mobile-portrait .app-gate-status { font-size: 0.66rem; margin-top: 5px; }
+    body.mobile-portrait .app-gate-actions { margin-top: 9px; gap: 7px; }
+    body.mobile-portrait .app-gate-btn { padding: 6px 12px; font-size: 0.73rem; border-radius: 8px; }
+    body.mobile-portrait #appGatePlaylistBtn { display: none !important; }
+
     body.mobile-portrait .portrait-info { display: flex; }
     body.mobile-portrait .drawer-backdrop { display: none !important; }
 
@@ -1531,6 +1714,33 @@
         <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M5.5 6.5l6.5 5.5-6.5 5.5v-11z" class="sc-a"/><path d="M12.5 6.5L19 12l-6.5 5.5v-11z" class="sc-b"/></svg>
       </span>
       <span id="seekRightTxt" class="seek-flash-txt">+15s</span>
+    </div>
+
+    <div id="appInstallGate" class="app-gate" role="dialog" aria-modal="true" aria-labelledby="appGateTitle">
+      <div class="app-gate-card">
+        <div class="app-gate-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect>
+            <polyline points="17 2 12 7 7 2"></polyline>
+          </svg>
+        </div>
+        <div id="appGateBadge" class="app-gate-badge">App Required</div>
+        <div id="appGateTitle" class="app-gate-title">Install YStream App for Live TV</div>
+        <div id="appGateDesc" class="app-gate-desc">Live TV does not play in web browsers. Install the YStream Android app to watch all Live TV channels directly.</div>
+        <div id="appGateStatus" class="app-gate-status hidden"></div>
+        <div class="app-gate-actions">
+          <button type="button" id="appGateInstallBtn" class="app-gate-btn primary" tabindex="0" onclick="triggerApkDownload(this);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span id="appGateInstallLbl">Install App</span>
+          </button>
+          <button type="button" id="appGateYPlayBtn" class="app-gate-btn" tabindex="0" onclick="openYPlayFromGate();">Watch YPlay</button>
+          <button type="button" id="appGatePlaylistBtn" class="app-gate-btn" tabindex="0" onclick="openDrawer('live');">Channels</button>
+        </div>
+      </div>
     </div>
 
     <div id="playerError" class="player-error">
@@ -1762,6 +1972,7 @@
   <!-- === PASTE PART 2 RIGHT BELOW THIS LINE === -->
   <script>
     const WORKER_URL = "https://ystream.hiddencreator-account.workers.dev";
+    const APK_DOWNLOAD_URL = "YStream.apk";
     let DIRECT_STREAM_URL = WORKER_URL;
     let preconnectedOrigin = "";
 
@@ -1815,6 +2026,18 @@
     } catch (_) {}
 
     const IS_NATIVE_TV = Boolean(window.YStreamNative);
+
+    function hasNativeLivePlayer() {
+      return Boolean(IS_NATIVE_TV && window.YStreamNative && typeof window.YStreamNative.playLiveChannel === "function");
+    }
+
+    function stopNativeLiveIfActive() {
+      try {
+        if (IS_NATIVE_TV && window.YStreamNative && typeof window.YStreamNative.stopLiveChannel === "function") {
+          window.YStreamNative.stopLiveChannel();
+        }
+      } catch (_) {}
+    }
 
     function isMobilePhoneBrowser() {
       if (IS_NATIVE_TV) return false;
@@ -1935,6 +2158,15 @@
     const idleStageTitle = document.getElementById("idleStageTitle");
     const idleStageSub = document.getElementById("idleStageSub");
     const idleMenuBtn = document.getElementById("idleMenuBtn");
+    const appInstallGate = document.getElementById("appInstallGate");
+    const appGateBadge = document.getElementById("appGateBadge");
+    const appGateTitle = document.getElementById("appGateTitle");
+    const appGateDesc = document.getElementById("appGateDesc");
+    const appGateStatus = document.getElementById("appGateStatus");
+    const appGateInstallBtn = document.getElementById("appGateInstallBtn");
+    const appGateInstallLbl = document.getElementById("appGateInstallLbl");
+    const appGateYPlayBtn = document.getElementById("appGateYPlayBtn");
+    const appGatePlaylistBtn = document.getElementById("appGatePlaylistBtn");
     const bootSplashText = document.getElementById("bootSplashText");
     const launchScreen = document.getElementById("launchScreen");
     const launchLiveBtn = document.getElementById("launchLiveBtn");
@@ -2032,6 +2264,8 @@
     let launchOpen = false;
     let launchFocusSide = "live";
     let offlineOpen = false;
+    let appGateOpen = false;
+    let apkCheckInFlight = false;
     let settingsOpen = false;
     let settingsView = "root";
     let settingsLastSub = "";
@@ -2150,16 +2384,181 @@
         : (initDefMode === "yplay" ? "Opening YPlay..." : "Opening...");
     }
 
+    /* Native ExoPlayer Callback Hook (For Future YStream Android Bridge) */
+    window.__ystreamNativeLiveState = function (payload) {
+      try {
+        const msg = typeof payload === "string" ? JSON.parse(payload) : payload;
+        if (!msg || !isLive || !hasNativeLivePlayer()) return;
+        const st = String(msg.state || "").toLowerCase();
+        if (st === "buffering") {
+          hideError();
+          showLoading(true);
+        } else if (st === "playing") {
+          hideError();
+          hideLoading();
+          if (msg.id && failedChannelMap.has(String(msg.id))) {
+            failedChannelMap.delete(String(msg.id));
+            updateLiveCardErrorBadge(msg.id);
+          }
+        } else if (st === "error") {
+          const ch = findChannelByIdOrNum(msg.id || activeChannelId, msg.num || activeChannelNum);
+          if (ch) {
+            showChannelFailure(ch, {
+              badge: String(msg.badge || "ERROR"),
+              msg: String(msg.msg || "Unable to play this channel right now."),
+              detail: String(msg.detail || ""),
+              httpCode: Number(msg.httpCode || 0)
+            });
+          }
+        }
+      } catch (_) {}
+    };
+
+    /* Live TV App-Install Gate & Direct APK Download (Website Browser Only) */
+    function setAppGateStatus(text, kind = "") {
+      if (!appGateStatus) return;
+      if (!text) {
+        appGateStatus.textContent = "";
+        appGateStatus.classList.add("hidden");
+        appGateStatus.classList.remove("is-err", "is-ok");
+        return;
+      }
+      appGateStatus.textContent = text;
+      appGateStatus.classList.remove("hidden", "is-err", "is-ok");
+      if (kind === "err") appGateStatus.classList.add("is-err");
+      else if (kind === "ok") appGateStatus.classList.add("is-ok");
+    }
+
+    function hideAppInstallGate() {
+      appGateOpen = false;
+      appInstallGate.classList.remove("show");
+      setAppGateStatus("");
+    }
+
+    async function showLiveAppInstallGate(ch = null) {
+      if (isSystemStopped || offlineOpen) return;
+      playSessionId++;
+      isZapping = false;
+      await cleanupPlayers();
+      hideIdleStage();
+      hideLoading();
+      hideError();
+      closeSettings();
+      hideHud();
+
+      isLive = true;
+      activeYPlayId = "";
+      activeYPlayIdx = -1;
+      if (ch) {
+        activeChannelNum = Number(ch.num) || 0;
+        activeChannelId = String(ch.id || "");
+        dishNum.textContent = fmtChNum(ch.num);
+        dishName.textContent = ch.name;
+        appGateBadge.textContent = "App Required";
+        appGateTitle.textContent = `#${fmtChNum(ch.num)} ${ch.name}`;
+        appGateDesc.textContent = "Live TV cannot play in web browsers. Install the YStream Android app to watch this channel directly.";
+      } else {
+        activeChannelNum = 0;
+        activeChannelId = "";
+        dishNum.textContent = "--";
+        dishName.textContent = "Live TV";
+        appGateBadge.textContent = "App Required";
+        appGateTitle.textContent = "Install YStream App for Live TV";
+        appGateDesc.textContent = "Live TV does not play in web browsers. Install the YStream Android app to watch all Live TV channels directly.";
+      }
+      setAppGateStatus("");
+      configureHudMode(false);
+      updateDrawerActiveStates();
+      syncPortraitMeta();
+
+      appGateOpen = true;
+      appInstallGate.classList.add("show");
+      sendDevicePing();
+
+      if (isPortraitDocked()) {
+        selectDrawerTab("live", false);
+      } else if (!IS_MOBILE_CLIENT && !drawerOpen) {
+        setTimeout(() => { if (appGateOpen && !drawerOpen) appGateInstallBtn.focus({ preventScroll: true }); }, 40);
+      }
+
+      if (!allChannels.length && navigator.onLine) {
+        fetchChannels(true);
+      }
+    }
+
+    async function openYPlayFromGate() {
+      hideAppInstallGate();
+      await enterModeFromLaunch("yplay");
+    }
+
+    async function probeApkAvailability() {
+      const checkUrl = `${APK_DOWNLOAD_URL}?v=${Date.now()}`;
+      const doReq = async (method, extraHeaders = {}) => {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          return await fetch(checkUrl, { method, headers: extraHeaders, cache: "no-store", signal: ctrl.signal });
+        } finally {
+          clearTimeout(tid);
+        }
+      };
+
+      let res = await doReq("HEAD");
+      if (res.status === 405 || res.status === 501) {
+        res = await doReq("GET", { Range: "bytes=0-63" });
+      }
+      if (!res || !res.ok) return { ok: false, reason: "missing" };
+      const ct = String(res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html") || ct.includes("application/json")) {
+        return { ok: false, reason: "missing" };
+      }
+      return { ok: true, reason: "" };
+    }
+
+    async function triggerApkDownload(btnEl = null) {
+      if (apkCheckInFlight) return;
+      if (!navigator.onLine) {
+        setAppGateStatus("No internet connection. Connect and try again.", "err");
+        showHudToast("No internet connection", 2000);
+        return;
+      }
+      apkCheckInFlight = true;
+      const lblEl = btnEl ? (btnEl.querySelector("span") || null) : appGateInstallLbl;
+      const prevTxt = lblEl ? lblEl.textContent : "";
+      if (lblEl) lblEl.textContent = "Checking...";
+      setAppGateStatus("Checking YStream.apk availability...", "");
+
+      try {
+        const check = await probeApkAvailability();
+        if (!check.ok) {
+          setAppGateStatus("YStream.apk is not uploaded yet. Upload it to your site repo root to enable download.", "err");
+          showHudToast("YStream.apk not uploaded yet", 2600);
+          return;
+        }
+        const a = document.createElement("a");
+        a.href = APK_DOWNLOAD_URL;
+        a.setAttribute("download", "YStream.apk");
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setAppGateStatus("Downloading YStream.apk...", "ok");
+        showHudToast("Downloading YStream.apk...", 2400);
+      } catch (_) {
+        setAppGateStatus("Unable to check YStream.apk right now. Try again shortly.", "err");
+        showHudToast("Download check failed", 2200);
+      } finally {
+        apkCheckInFlight = false;
+        if (lblEl) lblEl.textContent = prevTxt || "Install App";
+      }
+    }
+
     function isPlayerBuffering() {
       return isBuffering || centerLoader.classList.contains("show") || centerPlayWrap.classList.contains("loading-hide");
     }
 
     function isCenterPlayReady() {
       return !centerPlayWrap.classList.contains("hidden") && !isPlayerBuffering();
-    }
-
-    function getOnlineChannels() {
-      return allChannels;
     }
 
     function findChannelByIdOrNum(id, num) {
@@ -2198,7 +2597,7 @@
     }
 
     function canKeepPlayingOffline() {
-      if (isBooting || launchOpen || offlineOpen || isSystemStopped) return false;
+      if (isBooting || launchOpen || offlineOpen || isSystemStopped || appGateOpen) return false;
       if (!video.getAttribute("src") || !video.classList.contains("has-frame") || video.ended) return false;
       return getBufferedAheadSec() > 0.6 || (video.readyState >= 3 && !isPlayerBuffering());
     }
@@ -2219,7 +2618,7 @@
 
     function handleNetworkLost() {
       isNetOffline = true;
-      if (offlineOpen || isSystemStopped) return;
+      if (offlineOpen || isSystemStopped || appGateOpen) return;
       if (canKeepPlayingOffline()) showNetPill("No internet connection", false, 0);
       else showOfflineScreen();
     }
@@ -2350,6 +2749,7 @@
       isBooting = false;
       clearBootClasses();
       hideNetPill();
+      hideAppInstallGate();
       hideLoading();
       hideError();
       closeSettings();
@@ -2411,6 +2811,8 @@
         else enterModeFromLaunch("yplay");
       } else if (!isLive && !activeYPlayId) {
         enterModeFromLaunch("yplay");
+      } else if (!IS_NATIVE_TV) {
+        await showLiveAppInstallGate(findChannelByIdOrNum(activeChannelId, activeChannelNum));
       } else {
         const target = findChannelByIdOrNum(activeChannelId, activeChannelNum) || allChannels[0];
         if (target) playChannel(target, true, false);
@@ -2510,7 +2912,7 @@
     }
 
     function openSettings() {
-      if (isSystemStopped || launchOpen || offlineOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       settingsOpen = true;
       settingsView = "root";
       settingsLastSub = "";
@@ -2701,7 +3103,7 @@
       idleStageSub.textContent = subText;
       idleStageMsg.classList.add("show");
       hideLoading();
-      if (!IS_MOBILE_CLIENT && !drawerOpen && !launchOpen && !offlineOpen && !isSystemStopped) {
+      if (!IS_MOBILE_CLIENT && !drawerOpen && !launchOpen && !offlineOpen && !isSystemStopped && !appGateOpen) {
         setTimeout(() => idleMenuBtn.focus({ preventScroll: true }), 35);
       }
     }
@@ -2712,8 +3114,13 @@
       if (isLive) {
         const ch = findChannelByIdOrNum(activeChannelId, activeChannelNum);
         ptTitle.textContent = ch ? ch.name : "Live TV";
-        ptSub.textContent = ch ? `#${fmtChNum(ch.num)} • ${ch.cat || "Live TV"}` : "Select a channel below";
-        ptLivePill.classList.toggle("hidden", !ch);
+        if (!IS_NATIVE_TV) {
+          ptSub.textContent = ch ? `#${fmtChNum(ch.num)} • ${ch.cat || "Live TV"} • App required` : "Install YStream app to watch Live TV";
+          ptLivePill.classList.add("hidden");
+        } else {
+          ptSub.textContent = ch ? `#${fmtChNum(ch.num)} • ${ch.cat || "Live TV"}` : "Select a channel below";
+          ptLivePill.classList.toggle("hidden", !ch);
+        }
         ptIngestPill.classList.add("hidden");
       } else {
         const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
@@ -2781,6 +3188,7 @@
     function showLaunchScreen(preferredSide = "live") {
       launchOpen = true;
       isBooting = false;
+      hideAppInstallGate();
       hideLoading(); hideError(); hideHud(); closeSettings(); closeDrawer(false);
       updateLaunchCounts();
       launchScreen.classList.add("show");
@@ -2806,6 +3214,7 @@
       hideLaunchScreen();
 
       if (mode === "yplay") {
+        hideAppInstallGate();
         await cleanupPlayers();
         isLive = false; activeChannelNum = 0; activeChannelId = "";
         activeYPlayId = ""; activeYPlayIdx = -1;
@@ -2827,6 +3236,12 @@
         return;
       }
 
+      if (!IS_NATIVE_TV) {
+        await showLiveAppInstallGate(null);
+        return;
+      }
+
+      hideAppInstallGate();
       isLive = true; activeYPlayId = ""; activeYPlayIdx = -1;
       hideIdleStage(); configureHudMode(false); syncPortraitMeta();
       if (isPortraitDocked()) selectDrawerTab("live", false);
@@ -2884,6 +3299,13 @@
         if (yplayItems.length > 0) {
           showHudToast(`Link expired: ${displayTitle.slice(0, 26)} — switching to next file`, 2600);
           await loadYPlay(prevIdx >= 0 && prevIdx < yplayItems.length ? prevIdx : 0, true);
+        } else if (!IS_NATIVE_TV) {
+          await cleanupPlayers();
+          activeYPlayId = "";
+          activeYPlayIdx = -1;
+          showHudToast("Direct link expired — YPlay queue is now empty", 2600);
+          showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
+          syncPortraitMeta();
         } else {
           showHudToast("Direct link expired — returning to Live TV", 2600);
           if (allChannels.length > 0) await playChannel(allChannels[0], true, false);
@@ -2894,7 +3316,7 @@
 
     function getCurrentDeviceTelemetry() {
       let activity = "idle", playing = "", num = 0;
-      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting) {
+      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting && !appGateOpen) {
         if (isLive) {
           const ch = findChannelByIdOrNum(activeChannelId, activeChannelNum);
           if (ch) { activity = "live"; playing = `#${fmtChNum(ch.num)} ${ch.name}`; num = Number(ch.num) || 0; }
@@ -2941,9 +3363,8 @@
       if (isSystemStopped) {
         isBooting = false; clearBootClasses(); hideNetPill();
         shutdownScreen.classList.add("show");
-        hideOfflineScreen(); closeSettings(); closeDrawer(false); hideHud(); hideError(); hideLoading();
         if (launchOpen) shutdownSnapshot = { mode: "launch" };
-        else if (isLive) shutdownSnapshot = { mode: "live", channelId: activeChannelId, channelNum: activeChannelNum };
+        else if (isLive || appGateOpen) shutdownSnapshot = { mode: "live", channelId: activeChannelId, channelNum: activeChannelNum };
         else {
           const curPos = Math.floor(getDisplayTimeNow());
           if (activeYPlayId && curPos > 2) {
@@ -2952,6 +3373,7 @@
           }
           shutdownSnapshot = { mode: "yplay", yplayId: activeYPlayId, yplayPos: curPos };
         }
+        hideAppInstallGate(); hideOfflineScreen(); closeSettings(); closeDrawer(false); hideHud(); hideError(); hideLoading();
         playSessionId++; isZapping = false;
         if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
         cleanupPlayers();
@@ -2969,6 +3391,10 @@
           enterModeFromLaunch("yplay"); return;
         }
         await fetchChannels(false);
+        if (!IS_NATIVE_TV) {
+          await showLiveAppInstallGate(findChannelByIdOrNum(snap?.channelId, snap?.channelNum));
+          return;
+        }
         const targetCh = findChannelByIdOrNum(snap?.channelId, snap?.channelNum) || allChannels[0];
         if (targetCh) playChannel(targetCh, true, false);
       }
@@ -3081,7 +3507,7 @@
         autoMutedForBoot = false; video.muted = false;
         if (hudToast.classList.contains("show") && /sound/i.test(hudToast.textContent || "")) hudToast.classList.remove("show");
       }
-      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting && isLive && activeChannelNum > 0 && video.paused && video.getAttribute("src") && !playerError.classList.contains("show")) safePlayVideo();
+      if (!isSystemStopped && !launchOpen && !offlineOpen && !isBooting && !appGateOpen && isLive && IS_NATIVE_TV && !hasNativeLivePlayer() && activeChannelNum > 0 && video.paused && video.getAttribute("src") && !playerError.classList.contains("show")) safePlayVideo();
     }
     window.addEventListener("keydown", unlockAudioAndHistory, { capture: true, passive: true });
     window.addEventListener("pointerdown", unlockAudioAndHistory, { capture: true, passive: true });
@@ -3103,6 +3529,11 @@
       if (isSystemStopped || launchOpen || offlineOpen) { if (!exitConfirmReady) { showExitToast(); return true; } return false; }
       if (isScrubbing) { exitScrubMode(false); progressBar.focus({ preventScroll: true }); return true; }
       if (drawerOpen && !isPortraitDocked()) { closeDrawer(true); return true; }
+      if (appGateOpen) {
+        if (getDefaultStartupMode() === "") { showLaunchScreen("live"); return true; }
+        if (!exitConfirmReady) { showExitToast(); return true; }
+        return false;
+      }
       if (!isLive && !activeYPlayId && !isPortraitDocked()) {
         if (getDefaultStartupMode() === "") { showLaunchScreen("yplay"); return true; }
         if (!exitConfirmReady) { showExitToast(); return true; }
@@ -3120,13 +3551,13 @@
     });
 
     function showLoading(immediate = false) {
-      if (isSystemStopped || launchOpen || offlineOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       clearTimeout(loadDebounce);
       if (immediate) {
         isBuffering = true; centerLoader.classList.add("show"); centerPlayWrap.classList.add("loading-hide");
       } else {
         loadDebounce = setTimeout(() => {
-          if (!video.paused && !isScrubbing && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen && !offlineOpen) {
+          if (!video.paused && !isScrubbing && !playerError.classList.contains("show") && !isSystemStopped && !launchOpen && !offlineOpen && !appGateOpen) {
             isBuffering = true; centerLoader.classList.add("show"); centerPlayWrap.classList.add("loading-hide");
           }
         }, 280);
@@ -3146,7 +3577,7 @@
     function syncIcons() { centerPlayBtn.innerHTML = video.paused ? ICONS.play : ICONS.pause; }
 
     async function safePlayVideo() {
-      if (isSystemStopped || launchOpen || offlineOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       if (!hasUserGesture && !IS_NATIVE_TV) { autoMutedForBoot = true; video.muted = true; }
       try { await video.play(); }
       catch (err) {
@@ -3156,7 +3587,7 @@
       }
     }
 
-    /* Fast, Clear Error Card (No Forced 5s Auto-Switch on Live TV) */
+    /* Fast, Clear Error Card (Used inside Native App & YPlay) */
     function formatHttpMeaning(code) {
       if (code === 403) return "Blocked / Geo-blocked / Token expired (HTTP 403)";
       if (code === 450) return "Blocked or stale stream URL (HTTP 450)";
@@ -3281,14 +3712,14 @@
     }
 
     function showLiveErrorCard(ch, errInfo) {
-      if (isSystemStopped || launchOpen || offlineOpen) return;
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       hideLoading();
       errorMode = "live_retry";
       const badge = (errInfo && errInfo.badge) || "ERROR";
       const msg = (errInfo && errInfo.msg) || "Unable to play this channel right now.";
       const parts = [];
       if (errInfo && errInfo.detail) parts.push(errInfo.detail);
-      if (activeLiveResolved) {
+      if (activeLiveResolved && !hasNativeLivePlayer()) {
         const metaBits = [];
         if (activeLiveResolved.resolve_ms) metaBits.push(`resolve ${activeLiveResolved.resolve_ms}ms`);
         if (activeLiveResolved.type) metaBits.push(activeLiveResolved.type);
@@ -3339,6 +3770,10 @@
       const mode = errorMode; hideError();
       if (!navigator.onLine) { showOfflineScreen(); return; }
       if (mode === "live_retry" || isLive) {
+        if (!IS_NATIVE_TV) {
+          await showLiveAppInstallGate(findChannelByIdOrNum(activeChannelId, activeChannelNum));
+          return;
+        }
         const curCh = findChannelByIdOrNum(activeChannelId, activeChannelNum);
         if (curCh) {
           liveResolveClientCache.delete(String(curCh.id));
@@ -3367,7 +3802,7 @@
     }
 
     async function showChannelFailure(ch, errInfo) {
-      if (!ch || isZapping || isSystemStopped || launchOpen || offlineOpen) return;
+      if (!ch || isZapping || isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       if (!navigator.onLine || isNetOffline) {
         if (canKeepPlayingOffline()) showNetPill("No internet connection", false, 0);
         else showOfflineScreen();
@@ -3383,6 +3818,10 @@
     }
 
     function switchToNextWorkingChannel(fromNum) {
+      if (!IS_NATIVE_TV) {
+        showLiveAppInstallGate(findChannelByIdOrNum(activeChannelId, fromNum));
+        return;
+      }
       if (!allChannels.length) {
         showSimpleError("Live TV Unavailable", "Unable to load +PlusTV channels right now. Tap Check Now to retry.", "Check Now", "live_retry");
         return;
@@ -3408,7 +3847,7 @@
 
     function isHudVisible() { return hud.classList.contains("visible"); }
     function showHud(preferredFocus = null, autoHideMs = 4200) {
-      if ((drawerOpen && !isPortraitDocked()) || isSystemStopped || launchOpen || offlineOpen) return;
+      if ((drawerOpen && !isPortraitDocked()) || isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       if (!isLive && !activeYPlayId) return;
       hud.classList.add("visible");
       if (!isLive) {
@@ -3434,6 +3873,7 @@
     }
 
     function updateLiveCardErrorBadge(channelId) {
+      if (!IS_NATIVE_TV) return;
       const idStr = String(channelId || "");
       if (!idStr) return;
       const el = liveListPane.querySelector(`.d-item[data-id="${cssEsc(idStr)}"]`);
@@ -3454,12 +3894,12 @@
       liveListPane.querySelectorAll(".d-item[data-num]").forEach((el) => {
         const idStr = String(el.dataset.id || "");
         const isCur = isLive && (activeChannelId ? idStr === String(activeChannelId) : Number(el.dataset.num) === Number(activeChannelNum));
-        const isErr = failedChannelMap.has(idStr);
+        const isErr = IS_NATIVE_TV && failedChannelMap.has(idStr);
         el.classList.toggle("active", isCur);
         const liveTag = el.querySelector(".d-tag.live");
         const errTag = el.querySelector(".d-tag.err");
-        if (liveTag) liveTag.classList.toggle("hidden", !isCur || isErr);
-        if (errTag) errTag.classList.toggle("hidden", !isErr);
+        if (liveTag) liveTag.classList.toggle("hidden", !IS_NATIVE_TV || !isCur || isErr);
+        if (errTag) errTag.classList.toggle("hidden", !IS_NATIVE_TV || !isErr);
       });
       yplayListPane.querySelectorAll(".d-item[data-yp]").forEach((el) => {
         const item = yplayItems[Number(el.dataset.yp)];
@@ -3472,18 +3912,21 @@
 
     function renderLiveListPane() {
       document.getElementById("liveBadge").textContent = String(allChannels.length);
+      const installBanner = !IS_NATIVE_TV
+        ? `<div class="drawer-install-banner"><div class="dib-text"><div class="dib-title">Live TV needs YStream App</div><div class="dib-sub">Install APK to watch all channels directly</div></div><button type="button" class="dib-btn" onclick="event.stopPropagation(); triggerApkDownload(this);"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Install</span></button></div>`
+        : "";
       if (!allChannels.length) {
-        liveListPane.innerHTML = `<div class="d-item" tabindex="0"><div class="d-item-left"><div class="yp-badge"><span class="yp-num">--</span></div><div class="d-info"><div class="d-title">Loading Channels...</div><div class="d-meta">Syncing +PlusTV feed</div></div></div></div>`;
+        liveListPane.innerHTML = installBanner + `<div class="d-item" tabindex="0"><div class="d-item-left"><div class="yp-badge"><span class="yp-num">--</span></div><div class="d-info"><div class="d-title">Loading Channels...</div><div class="d-meta">Syncing +PlusTV feed</div></div></div></div>`;
         return;
       }
-      liveListPane.innerHTML = allChannels.map((ch) => {
+      liveListPane.innerHTML = installBanner + allChannels.map((ch) => {
         const idStr = String(ch.id);
         const isCur = isLive && (activeChannelId ? idStr === String(activeChannelId) : Number(ch.num) === Number(activeChannelNum));
-        const isErr = failedChannelMap.has(idStr);
+        const isErr = IS_NATIVE_TV && failedChannelMap.has(idStr);
         const numFormatted = fmtChNum(ch.num);
         const logoSrc = resolveLogoSrc(ch.logo);
         const catTag = ch.cat ? `<span class="d-tag">${esc(ch.cat)}</span>` : "";
-        return `<div class="d-item ${isCur ? "active" : ""}" data-num="${ch.num}" data-id="${esc(idStr)}" tabindex="0" onclick='pickChannel(${ch.num});'><div class="d-item-left"><div class="ch-logo"><div class="ch-fallback" style="background:${esc(ch.bg || "#1d4ed8")};">${esc(ch.short || numFormatted)}</div>${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(ch.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="if(this.previousElementSibling)this.previousElementSibling.style.display='none'" onerror="this.style.display='none'" />` : ""}</div><div class="d-info"><div class="d-title">${esc(ch.name)}</div><div class="d-meta"><span>#${numFormatted}</span>${catTag}</div></div></div><span class="d-tag live ${isCur && !isErr ? "" : "hidden"}">LIVE</span><span class="d-tag err ${isErr ? "" : "hidden"}">ERR</span></div>`;
+        return `<div class="d-item ${isCur ? "active" : ""}" data-num="${ch.num}" data-id="${esc(idStr)}" tabindex="0" onclick='pickChannel(${ch.num});'><div class="d-item-left"><div class="ch-logo"><div class="ch-fallback" style="background:${esc(ch.bg || "#1d4ed8")};">${esc(ch.short || numFormatted)}</div>${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(ch.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="if(this.previousElementSibling)this.previousElementSibling.style.display='none'" onerror="this.style.display='none'" />` : ""}</div><div class="d-info"><div class="d-title">${esc(ch.name)}</div><div class="d-meta"><span>#${numFormatted}</span>${catTag}</div></div></div><span class="d-tag live ${IS_NATIVE_TV && isCur && !isErr ? "" : "hidden"}">LIVE</span><span class="d-tag err ${IS_NATIVE_TV && isErr ? "" : "hidden"}">ERR</span></div>`;
       }).join("");
     }
 
@@ -3535,7 +3978,9 @@
       cancelAnimationFrame(drawerScrollRafId); drawerScrollRafId = 0;
       drawerBackdrop.classList.remove("open"); sideDrawer.classList.remove("open");
       if (resumeIfNeeded && !isLive && activeYPlayId && wasPlayingBeforeDrawer && !isSystemStopped) { wasPlayingBeforeDrawer = false; safePlayVideo(); }
-      else if (!isLive && !activeYPlayId && !isSystemStopped && !launchOpen && !offlineOpen && !IS_MOBILE_CLIENT) {
+      else if (appGateOpen && !isSystemStopped && !launchOpen && !offlineOpen && !IS_MOBILE_CLIENT) {
+        setTimeout(() => appGateInstallBtn.focus({ preventScroll: true }), 35);
+      } else if (!isLive && !activeYPlayId && !isSystemStopped && !launchOpen && !offlineOpen && !IS_MOBILE_CLIENT) {
         setTimeout(() => idleMenuBtn.focus({ preventScroll: true }), 35);
       }
     }
@@ -3550,11 +3995,15 @@
 
     function pickChannel(num) {
       if (isSystemStopped || offlineOpen) return;
-      if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       const ch = allChannels.find((c) => Number(c.num) === Number(num));
       if (!ch) return;
       wasPlayingBeforeDrawer = false;
       if (!isPortraitDocked()) closeDrawer(false);
+      if (!IS_NATIVE_TV) {
+        showLiveAppInstallGate(ch);
+        return;
+      }
+      if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       playChannel(ch, true, false);
     }
 
@@ -3562,6 +4011,7 @@
       if (isSystemStopped || offlineOpen) return;
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       wasPlayingBeforeDrawer = false;
+      hideAppInstallGate();
       if (!isPortraitDocked()) closeDrawer(false);
       loadYPlay(idx, true);
     }
@@ -3931,7 +4381,7 @@
     }
 
     function queueSeekDelta(sec) {
-      if (isLive || !activeYPlayId || isSystemStopped || isScrubbing || launchOpen || offlineOpen) return;
+      if (isLive || !activeYPlayId || isSystemStopped || isScrubbing || launchOpen || offlineOpen || appGateOpen) return;
       const dur = getEffectiveDuration(); if (dur <= 0) return;
       pendingSeekDelta += sec;
       const previewPos = Math.max(0, Math.min(dur - 1, getDisplayTimeNow() + pendingSeekDelta));
@@ -3945,7 +4395,7 @@
     }
 
     function seekYPlayTo(targetSec) {
-      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen) return;
+      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       const dur = getEffectiveDuration();
       const clamped = Math.max(0, dur > 1 ? Math.min(dur - 1, targetSec) : targetSec);
       if ((!navigator.onLine || isNetOffline) && (transcodeMode || !isTimeBuffered(clamped))) { showOfflineScreen(); return; }
@@ -3968,9 +4418,9 @@
     }
 
     stage.addEventListener("click", (e) => {
-      if (isSystemStopped || launchOpen || offlineOpen || settingsOpen || (drawerOpen && !isPortraitDocked()) || playerError.classList.contains("show")) return;
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen || settingsOpen || (drawerOpen && !isPortraitDocked()) || playerError.classList.contains("show")) return;
       if (!isLive && !activeYPlayId) { openDrawer("yplay"); return; }
-      if (isLive) { if (video.paused) safePlayVideo(); if (isHudVisible()) hideHud(); else showHud(menuBtn, 4200); return; }
+      if (isLive) { if (video.paused && !hasNativeLivePlayer()) safePlayVideo(); if (isHudVisible()) hideHud(); else showHud(menuBtn, 4200); return; }
       const now = Date.now(), rect = stage.getBoundingClientRect(), x = e.clientX - rect.left;
       if (now - lastTouchTap < 320) {
         clearTimeout(touchSingleTimer); lastTouchTap = now;
@@ -4108,10 +4558,11 @@
       try { video.removeAttribute("src"); video.load(); } catch (_) {}
     }
 
-    async function cleanupPlayers() {
+    async function cleanupPlayers(stopNative = true) {
       stopProgressRaf(); stopSubTicker(); clearRemoteHoldTimer();
       clearTimeout(liveRefreshTimer); liveRefreshTimer = null;
       if (liveResolveAbort) { try { liveResolveAbort.abort(); } catch (_) {} liveResolveAbort = null; }
+      if (stopNative) stopNativeLiveIfActive();
       activeLiveCandidates = [];
       liveAttemptIdx = 0;
       liveForceRefreshed = false;
@@ -4149,7 +4600,7 @@
       return out;
     }
 
-    /* Fast Fail-Fast +PlusTV Live TV Resolver & Multi-Key ClearKey Player */
+    /* Native App Live TV Resolver (Unused in Website Browser) */
     async function fetchLiveResolve(channelId, forceRefresh = false) {
       const idKey = String(channelId);
       if (!forceRefresh) {
@@ -4287,7 +4738,7 @@
       clearTimeout(liveRefreshTimer);
       const delayMs = Math.max(90, Number(refreshSec || 300)) * 1000;
       liveRefreshTimer = setTimeout(async () => {
-        if (session !== playSessionId || !isLive || String(activeChannelId) !== String(ch.id) || isSystemStopped || launchOpen || offlineOpen) return;
+        if (session !== playSessionId || !isLive || !IS_NATIVE_TV || hasNativeLivePlayer() || String(activeChannelId) !== String(ch.id) || isSystemStopped || launchOpen || offlineOpen) return;
         if (!navigator.onLine || isNetOffline) {
           scheduleLiveRefresh(ch, 60, session);
           return;
@@ -4442,7 +4893,7 @@
     }
 
     async function handleLiveFallback(ch, autoPlay, session, errInfo) {
-      if (liveFallbackInFlight || session !== playSessionId || String(activeChannelId) !== String(ch.id) || !isLive || isZapping || isSystemStopped || launchOpen || offlineOpen) return;
+      if (liveFallbackInFlight || session !== playSessionId || String(activeChannelId) !== String(ch.id) || !isLive || isZapping || isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       if (!navigator.onLine || isNetOffline) {
         if (canKeepPlayingOffline()) showNetPill("No internet connection", false, 0);
         else showOfflineScreen();
@@ -4507,6 +4958,7 @@
     }
 
     function zapChannel(step) {
+      if (!IS_NATIVE_TV || appGateOpen) return;
       if (isSystemStopped || launchOpen || offlineOpen) return;
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       if (!allChannels.length) return;
@@ -4518,18 +4970,24 @@
       activeChannelId = String(nextCh.id);
       dishNum.textContent = fmtChNum(nextCh.num); dishName.textContent = nextCh.name;
       liveAvailableHeights = []; liveAudioOptions = []; syncPortraitMeta(); updateDrawerActiveStates();
-      cleanupPlayers(); showHud(lastHudFocusEl, 4200); showLoading(true);
+      cleanupPlayers(!hasNativeLivePlayer()); showHud(lastHudFocusEl, 4200); showLoading(true);
       clearTimeout(zapDebounceTimer);
       zapDebounceTimer = setTimeout(() => { isZapping = false; playChannel(nextCh, true, false); }, 120);
     }
 
     async function playChannel(ch, autoPlay = true, forceRefresh = false) {
       if (isSystemStopped || launchOpen || offlineOpen || !ch) return;
+      if (!IS_NATIVE_TV) {
+        await showLiveAppInstallGate(ch);
+        return;
+      }
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
+      hideAppInstallGate();
+
       const session = ++playSessionId;
       isZapping = false;
       hideIdleStage();
-      await cleanupPlayers();
+      await cleanupPlayers(!hasNativeLivePlayer());
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
       activeChannelNum = Number(ch.num);
@@ -4545,6 +5003,28 @@
       configureHudMode(false); updateDrawerActiveStates();
       if (!isPortraitDocked()) showHud(menuBtn, 4200);
       showLoading(true); sendDevicePing();
+
+      // Use native Android ExoPlayer bridge when available in updated YStream APK
+      if (hasNativeLivePlayer()) {
+        try {
+          window.YStreamNative.playLiveChannel(JSON.stringify({
+            id: ch.id,
+            num: ch.num,
+            name: ch.name,
+            cat: ch.cat || "",
+            logo: ch.logo || "",
+            forceRefresh: Boolean(forceRefresh)
+          }));
+        } catch (err) {
+          await showChannelFailure(ch, {
+            badge: "NATIVE ERR",
+            msg: "Failed to launch native Live TV player.",
+            detail: err && err.message ? String(err.message).slice(0, 120) : "Bridge call failed",
+            httpCode: 0
+          });
+        }
+        return;
+      }
 
       try {
         const { data: resolved, cachedLocal } = await fetchLiveResolve(ch.id, forceRefresh);
@@ -4620,6 +5100,7 @@
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       const item = yplayItems[idx]; if (!item) return;
       if (item.status === "error") { showSimpleError("Unplayable File", "This video file is corrupted or unsupported.", "Open Playlist", "vod_retry"); return; }
+      hideAppInstallGate();
       const session = ++playSessionId; isZapping = false; hideIdleStage();
       await cleanupPlayers();
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
@@ -4651,7 +5132,7 @@
     }
 
     function toggleVodPlay() {
-      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen || isPlayerBuffering()) return;
+      if (isLive || !activeYPlayId || isSystemStopped || launchOpen || offlineOpen || appGateOpen || isPlayerBuffering()) return;
       lastHudFocusEl = centerPlayBtn;
       if (!IS_MOBILE_CLIENT) centerPlayBtn.focus({ preventScroll: true });
       if (video.paused) { safePlayVideo(); resetHudTimer(2200); }
@@ -4680,7 +5161,7 @@
       }
     });
     video.addEventListener("playing", () => {
-      if (isSystemStopped || launchOpen || offlineOpen) { video.pause(); return; }
+      if (isSystemStopped || launchOpen || offlineOpen || appGateOpen) { video.pause(); return; }
       errorRetries = 0; hideError(); hideLoading(); clearTimeout(channelWatchdogTimer);
       video.classList.add("has-frame");
       if (isLive && activeChannelId && failedChannelMap.has(String(activeChannelId))) {
@@ -4717,32 +5198,32 @@
       if (isHudVisible() && !isScrubbing && !settingsOpen) resetHudTimer(3200);
     });
     video.addEventListener("waiting", () => {
-      if (video.paused || isZapping || isSystemStopped || launchOpen || offlineOpen || isScrubbing) return;
+      if (video.paused || isZapping || isSystemStopped || launchOpen || offlineOpen || appGateOpen || isScrubbing) return;
       if ((!navigator.onLine || isNetOffline) && getBufferedAheadSec() <= 0.8) { showOfflineScreen(); return; }
       showLoading(false);
     });
     video.addEventListener("stalled", () => {
-      if (video.paused || isZapping || isSystemStopped || launchOpen || offlineOpen || isScrubbing) return;
+      if (video.paused || isZapping || isSystemStopped || launchOpen || offlineOpen || appGateOpen || isScrubbing) return;
       if ((!navigator.onLine || isNetOffline) && getBufferedAheadSec() <= 0.8) { showOfflineScreen(); return; }
       if (getBufferedAheadSec() > 1.5 || video.readyState >= 3) return;
       showLoading(false);
     });
-    video.addEventListener("canplay", () => { if (!video.paused && !isSystemStopped && !launchOpen && !offlineOpen) hideLoading(); });
+    video.addEventListener("canplay", () => { if (!video.paused && !isSystemStopped && !launchOpen && !offlineOpen && !appGateOpen) hideLoading(); });
     video.addEventListener("pause", () => {
       stopProgressRaf(); stopSubTicker(); hideLoading(); syncIcons();
       if (!isLive && activeYPlayId && maxConfirmedPos > 2) {
         safeSetStorage(devProgressKey(activeYPlayId), String(Math.floor(maxConfirmedPos)));
         syncProgressToServer(activeYPlayId, maxConfirmedPos, false, false);
       }
-      if (!isLive && activeYPlayId && (!drawerOpen || isPortraitDocked()) && !shuttingDown && !isSystemStopped && !launchOpen && !offlineOpen && video.getAttribute("src")) {
+      if (!isLive && activeYPlayId && (!drawerOpen || isPortraitDocked()) && !shuttingDown && !isSystemStopped && !launchOpen && !offlineOpen && !appGateOpen && video.getAttribute("src")) {
         showHud(centerPlayBtn, 6000); clearTimeout(hudTimer);
       }
     });
     video.addEventListener("error", async () => {
-      if (shuttingDown || isZapping || isSystemStopped || launchOpen || offlineOpen || !video.getAttribute("src")) return;
+      if (shuttingDown || isZapping || isSystemStopped || launchOpen || offlineOpen || appGateOpen || !video.getAttribute("src")) return;
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       if (isLive) {
-        if (liveFallbackInFlight || !activeLiveCandidates.length) return;
+        if (!IS_NATIVE_TV || liveFallbackInFlight || !activeLiveCandidates.length) return;
         const ch = findChannelByIdOrNum(activeChannelId, activeChannelNum);
         const mErr = video.error;
         const mCode = mErr ? mErr.code : 0;
@@ -4776,7 +5257,7 @@
       }
     });
     video.addEventListener("timeupdate", () => {
-      if (isLive || isSystemStopped || launchOpen || offlineOpen) return;
+      if (isLive || isSystemStopped || launchOpen || offlineOpen || appGateOpen) return;
       const rawCur = getEffectiveTime(), dur = getEffectiveDuration();
       const curItem = yplayItems.find((x) => String(x.id) === String(activeYPlayId));
       const hasAudio = !curItem || !Array.isArray(curItem.audio_tracks) || curItem.audio_tracks.length > 0;
@@ -4814,7 +5295,7 @@
     });
     video.addEventListener("ended", () => {
       stopProgressRaf(); stopSubTicker(); hideLoading();
-      if (isLive || launchOpen || offlineOpen) return;
+      if (isLive || launchOpen || offlineOpen || appGateOpen) return;
       const dur = getEffectiveDuration(), finalPos = getDisplayTimeNow();
       if (dur >= 30 && finalPos >= dur - 20) {
         if (activeYPlayId) { safeRemoveStorage(devProgressKey(activeYPlayId)); syncProgressToServer(activeYPlayId, finalPos, false, true); }
@@ -4884,8 +5365,8 @@
         return;
       }
 
-      if ((k === "ChannelUp" || k === "PageUp") && isLive && !drawerOpen) { e.preventDefault(); zapChannel(1); return; }
-      if ((k === "ChannelDown" || k === "PageDown") && isLive && !drawerOpen) { e.preventDefault(); zapChannel(-1); return; }
+      if ((k === "ChannelUp" || k === "PageUp") && isLive && !drawerOpen && !appGateOpen) { e.preventDefault(); zapChannel(1); return; }
+      if ((k === "ChannelDown" || k === "PageDown") && isLive && !drawerOpen && !appGateOpen) { e.preventDefault(); zapChannel(-1); return; }
       if ((k === "MediaPlayPause" || k === " ") && !isLive && activeYPlayId && !drawerOpen && active !== progressBar) {
         if (active && active.tagName === "BUTTON") return;
         e.preventDefault(); if (!isPlayerBuffering()) toggleVodPlay(); return;
@@ -4939,11 +5420,31 @@
         return;
       }
 
+      if (appGateOpen) {
+        const gBtns = Array.from(appInstallGate.querySelectorAll(".app-gate-btn")).filter((b) => !b.classList.contains("hidden") && b.offsetParent !== null);
+        const gIdx = gBtns.indexOf(active);
+        if (dir === "LEFT" && gBtns.length) {
+          e.preventDefault();
+          gBtns[gIdx > 0 ? gIdx - 1 : gBtns.length - 1].focus({ preventScroll: true });
+        } else if (dir === "RIGHT" && gBtns.length) {
+          e.preventDefault();
+          gBtns[gIdx >= 0 ? (gIdx + 1) % gBtns.length : 0].focus({ preventScroll: true });
+        } else if (dir === "UP" || dir === "DOWN") {
+          e.preventDefault();
+          if (gBtns[0] && gIdx < 0) gBtns[0].focus({ preventScroll: true });
+        } else if (ok) {
+          e.preventDefault();
+          if (active && gBtns.includes(active)) active.click();
+          else if (gBtns[0]) gBtns[0].click();
+        }
+        return;
+      }
+
       if (isLive) {
         if (dir === "UP") { e.preventDefault(); zapChannel(1); return; }
         if (dir === "DOWN") { e.preventDefault(); zapChannel(-1); return; }
         if (dir === "LEFT" || dir === "RIGHT" || ok) {
-          if (!isHudVisible()) { e.preventDefault(); if (video.paused) safePlayVideo(); showHud(menuBtn, 4200); return; }
+          if (!isHudVisible()) { e.preventDefault(); if (video.paused && !hasNativeLivePlayer()) safePlayVideo(); showHud(menuBtn, 4200); return; }
           resetHudTimer(4200);
           const liveOrder = [menuBtn, settingsBtn, aspectBtn];
           const lIdx = liveOrder.indexOf(active);
@@ -5051,7 +5552,7 @@
               dishNum.textContent = fmtChNum(curCh.num);
               dishName.textContent = curCh.name;
               syncPortraitMeta();
-            } else if (allChannels.length && !activeChannelId) {
+            } else if (IS_NATIVE_TV && allChannels.length && !activeChannelId) {
               playChannel(allChannels[0], true, false);
             }
           }
@@ -5096,9 +5597,21 @@
                 const oldIdx = prevItems.indexOf(oldItem);
                 showHudToast(`Link expired: ${String(oldItem.title || "Direct link").slice(0, 26)} — switching to next file`, 2600);
                 if (yplayItems.length) loadYPlay(oldIdx >= 0 && oldIdx < yplayItems.length ? oldIdx : 0, true);
-                else if (allChannels.length) playChannel(allChannels[0], true, false);
+                else if (IS_NATIVE_TV && allChannels.length) playChannel(allChannels[0], true, false);
+                else {
+                  await cleanupPlayers();
+                  activeYPlayId = ""; activeYPlayIdx = -1;
+                  showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
+                  syncPortraitMeta();
+                }
               } else if (yplayItems.length) loadYPlay(0, true);
-              else if (allChannels.length) playChannel(allChannels[0], true, false);
+              else if (IS_NATIVE_TV && allChannels.length) playChannel(allChannels[0], true, false);
+              else {
+                await cleanupPlayers();
+                activeYPlayId = ""; activeYPlayIdx = -1;
+                showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
+                syncPortraitMeta();
+              }
             }
           } else if (!isBooting && !launchOpen && !offlineOpen && !isLive && !activeYPlayId) {
             showIdleStage(yplayItems.length ? "Select a file from YPlay" : "No files in YPlay yet", yplayItems.length ? "Choose a file from the playlist to play" : "Use /YPlay → Add in Telegram bot");
@@ -5118,6 +5631,7 @@
 
     function handlePageUnload() {
       shuttingDown = true; stopProgressRaf(); stopSubTicker(); stopScrubLoop(); clearRemoteHoldTimer(); clearTimeout(liveRefreshTimer);
+      stopNativeLiveIfActive();
       if (liveResolveAbort) { try { liveResolveAbort.abort(); } catch (_) {} liveResolveAbort = null; }
       if (!isLive && activeYPlayId && maxConfirmedPos > 2) {
         const floored = Math.floor(maxConfirmedPos);
@@ -5139,13 +5653,13 @@
         await checkSystemStateFast();
         if (!sseConnected) { await resolveDirectTunnel(); connectSystemEvents(true); }
         sendDevicePing();
-        if (isSystemStopped || isBooting || launchOpen || offlineOpen) return;
+        if (isSystemStopped || isBooting || launchOpen || offlineOpen || appGateOpen) return;
         if (!isLive && activeYPlayId && !video.getAttribute("src")) {
           const idx = yplayItems.findIndex((x) => String(x.id) === String(activeYPlayId));
           if (idx >= 0) loadYPlay(idx, false, maxConfirmedPos || null);
         } else if (!isLive && vodSubId && subLoadedId === vodSubId && !video.paused) {
           startSubTicker();
-        } else if (isLive && activeChannelId && video.paused && (!drawerOpen || isPortraitDocked()) && !playerError.classList.contains("show")) {
+        } else if (isLive && IS_NATIVE_TV && !hasNativeLivePlayer() && activeChannelId && video.paused && (!drawerOpen || isPortraitDocked()) && !playerError.classList.contains("show")) {
           safePlayVideo();
         }
       } else {
