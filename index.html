@@ -427,6 +427,62 @@
 
     .dib-btn:active { transform: scale(0.96); }
 
+    /* Tamil / All Live TV Filter Pills */
+    .live-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      padding: 2px 0 4px;
+    }
+
+    .lf-pill {
+      flex: 1;
+      padding: 7px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1.5px solid rgba(255, 255, 255, 0.09);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out), color 0.14s ease;
+    }
+
+    .lf-pill.active {
+      background: rgba(229, 9, 20, 0.2);
+      border-color: rgba(229, 9, 20, 0.56);
+      color: #ffffff;
+    }
+
+    .lf-pill:focus,
+    .lf-pill:focus-visible,
+    .lf-pill:hover {
+      background: rgba(255, 255, 255, 0.16) !important;
+      border-color: #ffffff !important;
+      color: #fff !important;
+    }
+
+    .lf-pill.active:focus,
+    .lf-pill.active:focus-visible,
+    .lf-pill.active:hover {
+      background: rgba(229, 9, 20, 0.34) !important;
+      border-color: #ffffff !important;
+    }
+
+    .lf-cnt {
+      font-size: 0.68rem;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+      font-variant-numeric: tabular-nums;
+    }
+
     .launch-screen {
       position: fixed;
       top: 0;
@@ -845,12 +901,12 @@
     .player-error.show { opacity: 1; pointer-events: auto; }
 
     .err-card {
-      max-width: 440px;
+      max-width: 460px;
       width: 100%;
       background: linear-gradient(180deg, #161b27 0%, #0e121b 100%);
       border: 1px solid rgba(255, 255, 255, 0.18);
       border-radius: 18px;
-      padding: 24px 22px;
+      padding: 22px 20px;
       text-align: center;
     }
 
@@ -858,7 +914,7 @@
     .err-msg { font-size: 0.86rem; color: #cbd5e1; margin-top: 8px; line-height: 1.46; }
 
     .err-countdown {
-      margin-top: 11px;
+      margin-top: 10px;
       display: inline-block;
       padding: 4px 13px;
       border-radius: 99px;
@@ -872,14 +928,17 @@
 
     .err-detail {
       margin-top: 8px;
-      font-size: 0.72rem;
+      max-height: 92px;
+      overflow-y: auto;
+      font-size: 0.71rem;
       color: #94a3b8;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       word-break: break-word;
       line-height: 1.38;
+      padding: 2px 4px;
     }
 
-    .err-actions { margin-top: 16px; display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
+    .err-actions { margin-top: 15px; display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
 
     .err-btn {
       background: rgba(255, 255, 255, 0.14);
@@ -1197,6 +1256,7 @@
     .err-btn:active,
     .d-tab:active,
     .d-item:active,
+    .lf-pill:active,
     .gate-btn:active,
     .ms-row:active,
     .ms-icon-btn:active { transform: scale(0.96); opacity: 0.88; }
@@ -1653,12 +1713,12 @@
     body.mobile-portrait .net-pill { top: 10px; font-size: 0.72rem; padding: 5px 12px; }
 
     body.mobile-portrait .player-error { padding: 10px; }
-    body.mobile-portrait .err-card { padding: 13px 12px; border-radius: 12px; }
+    body.mobile-portrait .err-card { padding: 12px 12px; border-radius: 12px; }
     body.mobile-portrait .err-title { font-size: 0.9rem; }
     body.mobile-portrait .err-msg { font-size: 0.73rem; margin-top: 4px; }
-    body.mobile-portrait .err-countdown { margin-top: 7px; padding: 3px 10px; font-size: 0.68rem; }
-    body.mobile-portrait .err-detail { margin-top: 5px; font-size: 0.65rem; }
-    body.mobile-portrait .err-actions { margin-top: 9px; gap: 7px; }
+    body.mobile-portrait .err-countdown { margin-top: 6px; padding: 3px 10px; font-size: 0.68rem; }
+    body.mobile-portrait .err-detail { margin-top: 5px; max-height: 44px; font-size: 0.64rem; line-height: 1.3; }
+    body.mobile-portrait .err-actions { margin-top: 8px; gap: 7px; }
     body.mobile-portrait .err-btn { padding: 5px 12px; font-size: 0.73rem; }
 
     body.mobile-portrait .app-gate { padding: 8px 10px; }
@@ -2050,6 +2110,17 @@
       }
     } catch (_) {}
 
+    function safeGetStorage(k, fallback = "") { try { return localStorage.getItem(k) ?? fallback; } catch (_) { return fallback; } }
+    function safeSetStorage(k, v) {
+      try { localStorage.setItem(k, v); } catch (_) {
+        try {
+          Object.keys(localStorage).filter((x) => x.startsWith("yp_")).slice(0, 15).forEach((oldK) => localStorage.removeItem(oldK));
+          localStorage.setItem(k, v);
+        } catch (__) {}
+      }
+    }
+    function safeRemoveStorage(k) { try { localStorage.removeItem(k); } catch (_) {} }
+
     const IS_NATIVE_APP = Boolean(window.YStreamNative);
     const IS_NATIVE_TV = Boolean(
       IS_NATIVE_APP && (
@@ -2149,7 +2220,7 @@
         }
       } catch (_) {}
       if (!did) did = (new URLSearchParams(window.location.search).get("device_id") || "").trim();
-      if (!did) { try { did = localStorage.getItem("ystream_device_id") || ""; } catch (_) {} }
+      if (!did) did = safeGetStorage("ystream_device_id", "");
       if (!did) did = readCookie("ystream_did");
       if (!did || did.length < 8) {
         const prefix = IS_MOBILE_CLIENT ? "mob_" : (IS_NATIVE_TV ? "tv_" : "web_");
@@ -2158,7 +2229,7 @@
           : prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
       }
       did = did.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
-      try { localStorage.setItem("ystream_device_id", did); } catch (_) {}
+      safeSetStorage("ystream_device_id", did);
       writeCookie("ystream_did", did);
       return did;
     }
@@ -2192,8 +2263,7 @@
     function devProgressKey(itemId) { return `yp_${DEVICE_ID}_${itemId}`; }
 
     function getDefaultStartupMode() {
-      let val = "";
-      try { val = localStorage.getItem("ystream_default_mode") || ""; } catch (_) {}
+      let val = safeGetStorage("ystream_default_mode", "");
       if (!val) val = readCookie("ystream_def_mode");
       val = String(val || "").toLowerCase();
       return (val === "live" || val === "yplay") ? val : "";
@@ -2205,15 +2275,103 @@
 
     function setDefaultStartupMode(mode, showNotice = true) {
       const clean = (mode === "live" || mode === "yplay") ? mode : "";
-      try {
-        if (clean) localStorage.setItem("ystream_default_mode", clean);
-        else localStorage.removeItem("ystream_default_mode");
-      } catch (_) {}
+      if (clean) safeSetStorage("ystream_default_mode", clean);
+      else safeRemoveStorage("ystream_default_mode");
       writeCookie("ystream_def_mode", clean);
       if (settingsOpen && settingsView === "startup") renderSettingsSheet();
       if (showNotice) {
         showHudToast(clean === "live" ? "Startup default: Live TV" : (clean === "yplay" ? "Startup default: YPlay" : "Startup default: Ask on open"), 1600);
       }
+    }
+
+    /* 3-Layer Tamil + Multi-Audio Tamil Channel Filter & Auto-Discover */
+    const LIVE_FILTER_KEY = "ystream_live_filter";
+    const TAMIL_DISCOVERED_KEY = "ystream_tamil_discovered_ids";
+
+    function loadDiscoveredTamilIds() {
+      const s = new Set();
+      try {
+        const raw = safeGetStorage(TAMIL_DISCOVERED_KEY, "[]");
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) arr.forEach((id) => { if (id) s.add(String(id)); });
+      } catch (_) {}
+      return s;
+    }
+
+    function saveDiscoveredTamilIds() {
+      try {
+        safeSetStorage(TAMIL_DISCOVERED_KEY, JSON.stringify(Array.from(discoveredTamilIds)));
+      } catch (_) {}
+    }
+
+    let liveFilter = safeGetStorage(LIVE_FILTER_KEY, "tamil") === "all" ? "all" : "tamil";
+    const discoveredTamilIds = loadDiscoveredTamilIds();
+
+    const TAMIL_DIRECT_RE = /\b(tamil|tam|sun\s*tv|suntv|sun\s*music|sun\s*life|sun\s*news|ktv|adithya|chutti|star\s*vijay|vijay\s*tv|vijay\s*super|vijay\s*takkar|vijay\s*music|zee\s*tamil|zee\s*thirai|colors\s*tamil|kalaignar|isaiaruvi|murasu|sirippoli|seithigal|chithiram|jaya\s*tv|jaya\s*plus|jaya\s*max|j\s*movies|raj\s*tv|raj\s*digital|raj\s*musix|raj\s*news|polimer|puthiya\s*thalaimurai|thanthi|thanti|news\s*18\s*tamil|news18\s*tamil|news\s*7\s*tamil|news7\s*tamil|news\s*tamil|vendhar|makkal|vasanth|captain\s*tv|mega\s*tv|mega\s*24|mega\s*musiq|sathiyam|malar\s*tv|win\s*tv|mk\s*tv|mk\s*six|mk\s*tunes|dd\s*tamil|dd\s*podhigai|podhigai|7s\s*music|peppers\s*tv|imayam|angel\s*tv|madha\s*tv|matha\s*tv|nambikkai|aaseervatham|asirvatham|malaimurasu|tamilan|moon\s*tv|vanavil|dheeran|cholan|velicham|sri\s*sankara|sankara\s*tv|cauvery|kaveri|sana\s*tv|vengai|thanigai)\b/i;
+
+    const TAMIL_MULTI_AUDIO_RE = /\b(hungama|super\s*hungama|disney\s*channel|disney\s*junior|disney\s*xd|cartoon\s*network|cn\s*hd|pogo|nickelodeon|nick|nick\s*hd|nick\s*junior|sonic|sony\s*yay|discovery\s*kids|gubbare|star\s*sports\s*1|star\s*sports\s*2|star\s*sports\s*3|star\s*sports\s*select|star\s*sports\s*first|sports\s*18|sports18|sony\s*sports\s*ten\s*1|sony\s*sports\s*ten\s*2|sony\s*sports\s*ten\s*4|sony\s*sports\s*ten\s*5|sony\s*ten\s*1|sony\s*ten\s*2|sony\s*ten\s*4|sony\s*ten\s*5|eurosport|dd\s*sports|discovery\s*channel|discovery\s*hd|discovery\s*science|discovery\s*turbo|animal\s*planet|nat\s*geo|national\s*geographic|natgeo|history\s*tv|sony\s*bbc\s*earth|tlc)\b/i;
+
+    const OTHER_REGIONAL_RE = /\b(hindi|telugu|kannada|malayalam|bengali|bangla|marathi|gujarati|punjabi|odia|oriya|bhojpuri|urdu|assamese|haryanvi|rajasthani)\b/i;
+
+    function isTamilAudioTrack(lang, label) {
+      const a = String(lang || "").trim().toLowerCase();
+      const b = String(label || "").trim().toLowerCase();
+      const check = (s) => s === "ta" || s === "tam" || s.startsWith("ta-") || s.startsWith("ta_") || /\btamil\b/.test(s) || /\btam\b/.test(s);
+      return check(a) || check(b);
+    }
+
+    function isChannelTamilMatch(ch) {
+      if (!ch) return false;
+      const idStr = String(ch.id || "");
+      if (idStr && discoveredTamilIds.has(idStr)) return true;
+      const name = String(ch.name || "").trim();
+      const catLang = [ch.cat, ch.lang, ch.language, ch.group].filter(Boolean).join(" ").trim();
+      if (/\btamil\b|\btam\b/i.test(catLang) || /\btamil\b/i.test(name)) return true;
+      if (OTHER_REGIONAL_RE.test(name) || OTHER_REGIONAL_RE.test(catLang)) return false;
+      if (TAMIL_DIRECT_RE.test(name)) return true;
+      if (TAMIL_MULTI_AUDIO_RE.test(name)) return true;
+      return false;
+    }
+
+    function getTamilCount() {
+      let cnt = 0;
+      for (let i = 0; i < allChannels.length; i++) {
+        if (isChannelTamilMatch(allChannels[i])) cnt++;
+      }
+      return cnt;
+    }
+
+    function getVisibleChannels() {
+      return liveFilter === "tamil" ? allChannels.filter(isChannelTamilMatch) : allChannels;
+    }
+
+    function markChannelHasTamilAudio(channelId) {
+      const idStr = String(channelId || "").trim();
+      if (!idStr || discoveredTamilIds.has(idStr)) return;
+      const ch = allChannels.find((c) => String(c.id) === idStr);
+      if (!ch) return;
+      const alreadyMatched = isChannelTamilMatch(ch);
+      discoveredTamilIds.add(idStr);
+      saveDiscoveredTamilIds();
+      if (!alreadyMatched) {
+        renderLiveListPane();
+        updateLaunchCounts();
+        showHudToast("Tamil audio detected — added to Tamil list", 2200);
+      }
+    }
+
+    function setLiveFilter(nextMode) {
+      const clean = nextMode === "all" ? "all" : "tamil";
+      if (liveFilter === clean) return;
+      liveFilter = clean;
+      safeSetStorage(LIVE_FILTER_KEY, clean);
+      renderLiveListPane();
+      updateLaunchCounts();
+      if (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "live") {
+        const pill = liveListPane.querySelector(`.lf-pill[data-filter="${clean}"]`);
+        if (pill) pill.focus({ preventScroll: true });
+      }
+      if (drawerScroll) drawerScroll.scrollTop = 0;
     }
 
     /* DOM References */
@@ -2457,7 +2615,7 @@
         : (initDefMode === "yplay" ? "Opening YPlay..." : "Opening...");
     }
 
-    /* Native ExoPlayer Callback Hook (Phone & TV Hybrid APK) */
+    /* Native ExoPlayer Callback Hook (Phone & TV Hybrid APK v11) */
     window.__ystreamNativeLiveState = function (payload) {
       try {
         const msg = typeof payload === "string" ? JSON.parse(payload) : payload;
@@ -2484,8 +2642,16 @@
             new Set(rawHeights.map((h) => Number(h) || 0).filter((h) => h > 0))
           ).sort((a, b) => b - a);
           const rawAudios = Array.isArray(msg.audios) ? msg.audios : [];
+          if (rawAudios.some((a) => isTamilAudioTrack(a && a.lang, a && a.label))) {
+            markChannelHasTamilAudio(msg.id || activeChannelId);
+          }
           liveAudioOptions = extractUniqueLiveAudio(
-            rawAudios.map((a) => ({ id: String(a.id || ""), lang: String(a.lang || "") })).filter((a) => a.id)
+            rawAudios.map((a) => {
+              const rawLang = String((a && a.lang) || "").trim();
+              const rawLbl = String((a && a.label) || "").trim();
+              const pickLang = (!rawLang || rawLang.toLowerCase() === "und") ? rawLbl : rawLang;
+              return { id: String((a && a.id) || ""), lang: pickLang };
+            }).filter((a) => a.id)
           );
           if (liveAudioOptions.length >= 2) {
             if (!nativeAudioAutoPicked || !selectedLiveAudio || !liveAudioOptions.some((x) => String(x.id) === String(selectedLiveAudio))) {
@@ -2583,9 +2749,7 @@
         setTimeout(() => { if (appGateOpen && !drawerOpen) appGateInstallBtn.focus({ preventScroll: true }); }, 40);
       }
 
-      if (!allChannels.length && navigator.onLine) {
-        fetchChannels(true);
-      }
+      if (!allChannels.length && navigator.onLine) fetchChannels(true);
     }
 
     async function openYPlayFromGate() {
@@ -2606,14 +2770,10 @@
       };
 
       let res = await doReq("HEAD");
-      if (res.status === 405 || res.status === 501) {
-        res = await doReq("GET", { Range: "bytes=0-63" });
-      }
+      if (res.status === 405 || res.status === 501) res = await doReq("GET", { Range: "bytes=0-63" });
       if (!res || !res.ok) return { ok: false, reason: "missing" };
       const ct = String(res.headers.get("content-type") || "").toLowerCase();
-      if (ct.includes("text/html") || ct.includes("application/json")) {
-        return { ok: false, reason: "missing" };
-      }
+      if (ct.includes("text/html") || ct.includes("application/json")) return { ok: false, reason: "missing" };
       return { ok: true, reason: "" };
     }
 
@@ -2795,9 +2955,7 @@
 
       if (IS_NATIVE_APP && typeof window.YStreamNative.setOrientation === "function") {
         mobileLandscapeActive = !isFs;
-        try {
-          window.YStreamNative.setOrientation(mobileLandscapeActive ? "landscape" : "portrait");
-        } catch (_) {}
+        try { window.YStreamNative.setOrientation(mobileLandscapeActive ? "landscape" : "portrait"); } catch (_) {}
         syncMobileFsIcon();
         syncOrientationLayout();
         scheduleNativeBoundsResync();
@@ -2934,7 +3092,8 @@
       } else if (!IS_NATIVE_APP) {
         await showLiveAppInstallGate(findChannelByIdOrNum(activeChannelId, activeChannelNum));
       } else {
-        const target = findChannelByIdOrNum(activeChannelId, activeChannelNum) || allChannels[0];
+        const visible = getVisibleChannels();
+        const target = findChannelByIdOrNum(activeChannelId, activeChannelNum) || visible[0] || allChannels[0];
         if (target) playChannel(target, true, false);
         else enterModeFromLaunch("live");
       }
@@ -3027,7 +3186,7 @@
     window.addEventListener("orientationchange", syncOrientationLayout);
     window.addEventListener("resize", syncOrientationLayout, { passive: true });
 
-    /* Unified Settings Panel — Captions Shown Only When External Subtitles Exist */
+    /* Unified Settings Panel */
     function focusSettingsFirstRow(preferSelector = "") {
       if (IS_MOBILE_CLIENT) return;
       requestAnimationFrame(() => {
@@ -3311,8 +3470,16 @@
 
     function updateLaunchCounts() {
       const chCnt = allChannels.length;
+      const visCnt = liveFilter === "tamil" ? getTamilCount() : chCnt;
       const ypCnt = yplayItems.length;
-      if (launchLiveCount) launchLiveCount.textContent = chCnt > 0 ? `${chCnt} ${chCnt === 1 ? "Channel" : "Channels"}` : "Channels";
+      if (launchLiveCount) {
+        if (chCnt > 0) {
+          const label = liveFilter === "tamil" ? "Tamil" : "Channels";
+          launchLiveCount.textContent = `${visCnt} ${label}`;
+        } else {
+          launchLiveCount.textContent = "Channels";
+        }
+      }
       if (launchYPlayCount) launchYPlayCount.textContent = ypCnt > 0 ? `${ypCnt} ${ypCnt === 1 ? "File" : "Files"}` : "Files";
     }
 
@@ -3383,13 +3550,15 @@
         await fetchChannels(false);
       }
       if (launchOpen || isSystemStopped || offlineOpen || !isLive) return;
-      if (allChannels.length > 0) playChannel(allChannels[0], true, false);
+      const visible = getVisibleChannels();
+      const firstCh = visible[0] || allChannels[0];
+      if (firstCh) playChannel(firstCh, true, false);
       else {
         hideLoading();
         showSimpleError("Live TV Unavailable", "Unable to load +PlusTV channels right now. Tap Check Now to retry.", "Check Now", "live_retry");
       }
     }
-
+    // === PASTE PART 2B RIGHT BELOW THIS LINE ===
     function normalizeVodQualityLabel(item) {
       if (!item) return "720p";
       const q = String(item.quality || "").trim();
@@ -3433,14 +3602,14 @@
           await loadYPlay(prevIdx >= 0 && prevIdx < yplayItems.length ? prevIdx : 0, true);
         } else if (!IS_NATIVE_APP) {
           await cleanupPlayers(true);
-          activeYPlayId = "";
-          activeYPlayIdx = -1;
+          activeYPlayId = ""; activeYPlayIdx = -1;
           showHudToast("Direct link expired — YPlay queue is now empty", 2600);
           showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
           syncPortraitMeta();
         } else {
           showHudToast("Direct link expired — returning to Live TV", 2600);
-          if (allChannels.length > 0) await playChannel(allChannels[0], true, false);
+          const nextLive = getVisibleChannels()[0] || allChannels[0];
+          if (nextLive) await playChannel(nextLive, true, false);
           else { await cleanupPlayers(true); showSimpleError("Direct Link Expired", "This temporary direct link has expired and was removed from YPlay.", "Open Playlist", "live_retry"); }
         }
       }
@@ -3527,7 +3696,7 @@
           await showLiveAppInstallGate(findChannelByIdOrNum(snap?.channelId, snap?.channelNum));
           return;
         }
-        const targetCh = findChannelByIdOrNum(snap?.channelId, snap?.channelNum) || allChannels[0];
+        const targetCh = findChannelByIdOrNum(snap?.channelId, snap?.channelNum) || getVisibleChannels()[0] || allChannels[0];
         if (targetCh) playChannel(targetCh, true, false);
       }
     }
@@ -3584,17 +3753,6 @@
         };
       } catch (_) {}
     }
-
-    function safeGetStorage(k, fallback = "") { try { return localStorage.getItem(k) ?? fallback; } catch (_) { return fallback; } }
-    function safeSetStorage(k, v) {
-      try { localStorage.setItem(k, v); } catch (_) {
-        try {
-          Object.keys(localStorage).filter((x) => x.startsWith("yp_")).slice(0, 15).forEach((oldK) => localStorage.removeItem(oldK));
-          localStorage.setItem(k, v);
-        } catch (__) {}
-      }
-    }
-    function safeRemoveStorage(k) { try { localStorage.removeItem(k); } catch (_) {} }
 
     let lastHudFocusEl = menuBtn;
     document.addEventListener("focusin", (e) => { if (hud.contains(e.target)) lastHudFocusEl = e.target; });
@@ -3720,7 +3878,7 @@
       }
     }
 
-    /* Fast, Clear Error Card (Used inside Native App & YPlay) */
+    /* Error Formatters & Detailed Error Card */
     function formatHttpMeaning(code) {
       if (code === 403) return "Blocked / Geo-blocked / Token expired (HTTP 403)";
       if (code === 450) return "Blocked or stale stream URL (HTTP 450)";
@@ -3742,9 +3900,8 @@
         const httpCode = Number(data[1] || 0);
         let detail = `Shaka 1001 / HTTP ${httpCode || "?"}`;
         let bodyText = "";
-        if (typeof data[2] === "string" && data[2].trim()) {
-          bodyText = data[2];
-        } else if (data[2] && (data[2] instanceof ArrayBuffer || ArrayBuffer.isView(data[2]))) {
+        if (typeof data[2] === "string" && data[2].trim()) bodyText = data[2];
+        else if (data[2] && (data[2] instanceof ArrayBuffer || ArrayBuffer.isView(data[2]))) {
           try { bodyText = new TextDecoder().decode(data[2]); } catch (_) {}
         }
         if (bodyText && bodyText.trim()) {
@@ -3841,7 +3998,7 @@
       errMsg.textContent = msg;
       errCountdown.textContent = badge;
       errCountdown.classList.remove("hidden");
-      const detailStr = parts.join(" | ").slice(0, 260);
+      const detailStr = parts.join(" | ").slice(0, 420);
       if (detailStr) {
         errDetail.textContent = detailStr;
         errDetail.classList.remove("hidden");
@@ -3896,7 +4053,8 @@
           else {
             try { await fetch(`${WORKER_URL}/api/channels/refresh`, { method: "POST" }); } catch (_) {}
             await fetchChannels(true);
-            if (allChannels.length) playChannel(allChannels[0], true, true);
+            const firstCh = getVisibleChannels()[0] || allChannels[0];
+            if (firstCh) playChannel(firstCh, true, true);
           }
         }
       } else if (activeYPlayIdx >= 0) {
@@ -3932,12 +4090,14 @@
         showLiveAppInstallGate(findChannelByIdOrNum(activeChannelId, fromNum));
         return;
       }
-      if (!allChannels.length) {
+      const visible = getVisibleChannels();
+      const pool = visible.length ? visible : allChannels;
+      if (!pool.length) {
         showSimpleError("Live TV Unavailable", "Unable to load +PlusTV channels right now. Tap Check Now to retry.", "Check Now", "live_retry");
         return;
       }
-      const curIdx = allChannels.findIndex((c) => activeChannelId ? String(c.id) === String(activeChannelId) : Number(c.num) === Number(fromNum));
-      const nextCh = allChannels[((curIdx >= 0 ? curIdx : -1) + 1) % allChannels.length];
+      const curIdx = pool.findIndex((c) => activeChannelId ? String(c.id) === String(activeChannelId) : Number(c.num) === Number(fromNum));
+      const nextCh = pool[((curIdx >= 0 ? curIdx : -1) + 1) % pool.length];
       playChannel(nextCh, true, false);
     }
 
@@ -3989,8 +4149,7 @@
       const el = liveListPane.querySelector(`.d-item[data-id="${cssEsc(idStr)}"]`);
       if (!el) return;
       const isCur = isLive && String(activeChannelId) === idStr;
-      const errBadgeText = failedChannelMap.get(idStr) || "";
-      const isErr = Boolean(errBadgeText);
+      const isErr = failedChannelMap.has(idStr);
       const liveTag = el.querySelector(".d-tag.live");
       const errTag = el.querySelector(".d-tag.err");
       if (liveTag) liveTag.classList.toggle("hidden", !isCur || isErr);
@@ -4021,22 +4180,40 @@
     }
 
     function renderLiveListPane() {
-      document.getElementById("liveBadge").textContent = String(allChannels.length);
+      const tamilCount = allChannels.length ? getTamilCount() : 0;
+      const visible = getVisibleChannels();
+      const liveBadgeEl = document.getElementById("liveBadge");
+      if (liveBadgeEl) liveBadgeEl.textContent = String(liveFilter === "tamil" ? tamilCount : allChannels.length);
+
       const installBanner = !IS_NATIVE_APP
         ? `<div class="drawer-install-banner"><div class="dib-text"><div class="dib-title">Live TV needs YStream App</div><div class="dib-sub">Install APK to watch all channels directly</div></div><button type="button" class="dib-btn" onclick="event.stopPropagation(); triggerApkDownload(this);"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Install</span></button></div>`
         : "";
+
+      const filterBar = `<div class="live-filter-bar" role="group" aria-label="Channel filter">`
+        + `<button type="button" class="lf-pill ${liveFilter === "tamil" ? "active" : ""}" data-filter="tamil" tabindex="0" onclick="event.stopPropagation(); setLiveFilter('tamil');"><span>Tamil</span><span class="lf-cnt">${tamilCount}</span></button>`
+        + `<button type="button" class="lf-pill ${liveFilter === "all" ? "active" : ""}" data-filter="all" tabindex="0" onclick="event.stopPropagation(); setLiveFilter('all');"><span>All</span><span class="lf-cnt">${allChannels.length}</span></button>`
+        + `</div>`;
+
       if (!allChannels.length) {
-        liveListPane.innerHTML = installBanner + `<div class="d-item" tabindex="0"><div class="d-item-left"><div class="yp-badge"><span class="yp-num">--</span></div><div class="d-info"><div class="d-title">Loading Channels...</div><div class="d-meta">Syncing +PlusTV feed</div></div></div></div>`;
+        liveListPane.innerHTML = installBanner + filterBar + `<div class="d-item" tabindex="0"><div class="d-item-left"><div class="yp-badge"><span class="yp-num">--</span></div><div class="d-info"><div class="d-title">Loading Channels...</div><div class="d-meta">Syncing +PlusTV feed</div></div></div></div>`;
         return;
       }
-      liveListPane.innerHTML = installBanner + allChannels.map((ch) => {
+
+      if (!visible.length) {
+        liveListPane.innerHTML = installBanner + filterBar + `<div class="d-item" tabindex="0" onclick="setLiveFilter('all');"><div class="d-item-left"><div class="yp-badge"><span class="yp-num">--</span></div><div class="d-info"><div class="d-title">No Tamil channels matched</div><div class="d-meta">Tap to browse All &amp; auto-detect Tamil audio</div></div></div></div>`;
+        return;
+      }
+
+      liveListPane.innerHTML = installBanner + filterBar + visible.map((ch) => {
         const idStr = String(ch.id);
         const isCur = isLive && (activeChannelId ? idStr === String(activeChannelId) : Number(ch.num) === Number(activeChannelNum));
         const isErr = IS_NATIVE_APP && failedChannelMap.has(idStr);
         const numFormatted = fmtChNum(ch.num);
         const logoSrc = resolveLogoSrc(ch.logo);
         const catTag = ch.cat ? `<span class="d-tag">${esc(ch.cat)}</span>` : "";
-        return `<div class="d-item ${isCur ? "active" : ""}" data-num="${ch.num}" data-id="${esc(idStr)}" tabindex="0" onclick='pickChannel(${ch.num});'><div class="d-item-left"><div class="ch-logo"><div class="ch-fallback" style="background:${esc(ch.bg || "#1d4ed8")};">${esc(ch.short || numFormatted)}</div>${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(ch.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="if(this.previousElementSibling)this.previousElementSibling.style.display='none'" onerror="this.style.display='none'" />` : ""}</div><div class="d-info"><div class="d-title">${esc(ch.name)}</div><div class="d-meta"><span>#${numFormatted}</span>${catTag}</div></div></div><span class="d-tag live ${IS_NATIVE_APP && isCur && !isErr ? "" : "hidden"}">LIVE</span><span class="d-tag err ${IS_NATIVE_APP && isErr ? "" : "hidden"}">ERR</span></div>`;
+        const tamHint = (liveFilter === "tamil" && discoveredTamilIds.has(idStr) && !/tamil/i.test(String(ch.cat || "") + " " + String(ch.name || "")))
+          ? `<span class="d-tag">TA</span>` : "";
+        return `<div class="d-item ${isCur ? "active" : ""}" data-num="${ch.num}" data-id="${esc(idStr)}" tabindex="0" onclick='pickChannel(${ch.num});'><div class="d-item-left"><div class="ch-logo"><div class="ch-fallback" style="background:${esc(ch.bg || "#1d4ed8")};">${esc(ch.short || numFormatted)}</div>${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(ch.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="if(this.previousElementSibling)this.previousElementSibling.style.display='none'" onerror="this.style.display='none'" />` : ""}</div><div class="d-info"><div class="d-title">${esc(ch.name)}</div><div class="d-meta"><span>#${numFormatted}</span>${catTag}${tamHint}</div></div></div><span class="d-tag live ${IS_NATIVE_APP && isCur && !isErr ? "" : "hidden"}">LIVE</span><span class="d-tag err ${IS_NATIVE_APP && isErr ? "" : "hidden"}">ERR</span></div>`;
       }).join("");
     }
 
@@ -4109,10 +4286,7 @@
       if (!ch) return;
       wasPlayingBeforeDrawer = false;
       if (!isPortraitDocked()) closeDrawer(false);
-      if (!IS_NATIVE_APP) {
-        showLiveAppInstallGate(ch);
-        return;
-      }
+      if (!IS_NATIVE_APP) { showLiveAppInstallGate(ch); return; }
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       playChannel(ch, true, false);
     }
@@ -4339,9 +4513,8 @@
 
         if (scrubState === "holding") {
           const staleLimit = scrubHasRepeated ? 300 : 750;
-          if ((now - scrubLastKeyAt) > staleLimit) {
-            scrubState = "decelerating";
-          } else {
+          if ((now - scrubLastKeyAt) > staleLimit) scrubState = "decelerating";
+          else {
             const heldSec = Math.max(0, (now - scrubHoldStart) / 1000);
             const rawTarget = heldSec <= 0.8
               ? (baseSpeed + heldSec * slowSlope)
@@ -4524,9 +4697,8 @@
       syncProgressToServer(activeYPlayId, floored, true, false);
       renderProgressVisual(clamped, dur);
 
-      if (transcodeMode) {
-        restartYPlayAt(clamped, true);
-      } else if (dur > 0) {
+      if (transcodeMode) restartYPlayAt(clamped, true);
+      else if (dur > 0) {
         showLoading(true);
         try { if (typeof video.fastSeek === "function") video.fastSeek(clamped); else video.currentTime = clamped; }
         catch (_) { video.currentTime = clamped; }
@@ -4549,7 +4721,7 @@
       touchSingleTimer = setTimeout(() => { if (isHudVisible()) hideHud(); else showHud(isCenterPlayReady() ? centerPlayBtn : menuBtn, 4200); }, 320);
     });
 
-    /* External Subtitles Only — 80ms Binary-Search Sync + Overlapping Cue Support */
+    /* External Subtitles — 80ms Binary-Search Sync + Overlapping Cues */
     function parseVttTime(s) {
       const p = s.trim().split(":");
       if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
@@ -4586,8 +4758,7 @@
       if (subTickerId || isLive || !vodSubId || subLoadedId !== vodSubId || video.paused || isSystemStopped) return;
       subTickerId = setInterval(() => {
         if (isLive || !vodSubId || subLoadedId !== vodSubId || video.paused || isSystemStopped || launchOpen || offlineOpen) {
-          stopSubTicker();
-          return;
+          stopSubTicker(); return;
         }
         renderActiveSubtitle(getDisplayTimeNow());
       }, 80);
@@ -4610,9 +4781,7 @@
         const parsed = parseVttCues(await res.text());
         if (!parsed.length) throw new Error("Empty cues");
         if (session === playSessionId && itemId === activeYPlayId && vodSubId === subId) {
-          subCues = parsed;
-          subMaxEnd = buildSubMaxEnds(parsed);
-          subLoadedId = subId;
+          subCues = parsed; subMaxEnd = buildSubMaxEnds(parsed); subLoadedId = subId;
           renderActiveSubtitle(getDisplayTimeNow());
           if (!video.paused && !isSystemStopped) startSubTicker();
         }
@@ -4658,17 +4827,13 @@
     }
 
     async function stopActiveMediaElements() {
-      clearTimeout(unmuteTimer);
-      clearTimeout(unmuteVerifyTimer);
-      clearTimeout(channelWatchdogTimer);
-      video.classList.remove("has-frame");
-      video.muted = true;
+      clearTimeout(unmuteTimer); clearTimeout(unmuteVerifyTimer); clearTimeout(channelWatchdogTimer);
+      video.classList.remove("has-frame"); video.muted = true;
       if (!hasUserGesture && !IS_NATIVE_TV) autoMutedForBoot = true;
       try { video.pause(); } catch (_) {}
       if (hls) { try { hls.stopLoad(); hls.detachMedia(); hls.destroy(); } catch (_) {} hls = null; }
       if (shakaPlayer) {
-        const sp = shakaPlayer;
-        shakaPlayer = null;
+        const sp = shakaPlayer; shakaPlayer = null;
         try { await sp.unload(); } catch (_) {}
         try { await sp.destroy(); } catch (_) {}
       }
@@ -4680,14 +4845,9 @@
       clearTimeout(liveRefreshTimer); liveRefreshTimer = null;
       if (liveResolveAbort) { try { liveResolveAbort.abort(); } catch (_) {} liveResolveAbort = null; }
       if (stopNative) stopNativeLiveIfActive();
-      activeLiveCandidates = [];
-      liveAttemptIdx = 0;
-      liveForceRefreshed = false;
-      activeLiveResolved = null;
-      activeLiveResolveAt = 0;
-      activeLiveResolveSig = "";
-      liveFallbackInFlight = false;
-      lastLiveErrInfo = null;
+      activeLiveCandidates = []; liveAttemptIdx = 0; liveForceRefreshed = false;
+      activeLiveResolved = null; activeLiveResolveAt = 0; activeLiveResolveSig = "";
+      liveFallbackInFlight = false; lastLiveErrInfo = null;
       hideError();
       await stopActiveMediaElements();
     }
@@ -4750,8 +4910,7 @@
               const err = new Error(det);
               err.httpCode = res.status;
               if (res.status === 400 || res.status === 404 || res.status === 503) throw err;
-              lastErr = err;
-              continue;
+              lastErr = err; continue;
             }
             const data = await res.json();
             if (data && data.ok) {
@@ -4764,8 +4923,7 @@
             clearTimeout(tid);
             if (ctrl.signal.aborted && !err.httpCode) {
               const tErr = new Error("Resolve timed out (6.5s)");
-              tErr.isTimeout = true;
-              throw tErr;
+              tErr.isTimeout = true; throw tErr;
             }
             lastErr = err;
             if (err && (err.httpCode === 400 || err.httpCode === 404 || err.httpCode === 503)) throw err;
@@ -4779,8 +4937,7 @@
     }
 
     function buildLiveCandidates(resolved) {
-      const list = [];
-      const seen = new Set();
+      const list = [], seen = new Set();
       const pushCand = (url, type, isProxy, baseForLic, proxyPath, watchMs) => {
         const u = String(url || "").trim();
         if (!u) return;
@@ -4789,11 +4946,7 @@
         if (seen.has(key)) return;
         seen.add(key);
         list.push({
-          url: u,
-          type: type || "hls",
-          isProxy: Boolean(isProxy),
-          proxyPath: proxyPath || "",
-          watchMs: watchMs || 6500,
+          url: u, type: type || "hls", isProxy: Boolean(isProxy), proxyPath: proxyPath || "", watchMs: watchMs || 6500,
           clearKeys: (resolved.clear_keys && typeof resolved.clear_keys === "object") ? resolved.clear_keys : {},
           licenseUrl: resolved.license_proxy_path ? `${baseForLic}${resolved.license_proxy_path}` : ""
         });
@@ -4850,12 +5003,9 @@
           const nextSig = makeLiveResolveSig(fresh);
           const curCand = activeLiveCandidates[liveAttemptIdx];
           const sameProxyPath = Boolean(curCand && curCand.isProxy && curCand.proxyPath && curCand.proxyPath === fresh.proxy_path);
-          activeLiveResolved = fresh;
-          activeLiveResolveAt = Date.now();
+          activeLiveResolved = fresh; activeLiveResolveAt = Date.now();
           if (nextSig !== activeLiveResolveSig && !sameProxyPath) {
-            activeLiveResolveSig = nextSig;
-            activeLiveCandidates = buildLiveCandidates(fresh);
-            liveAttemptIdx = 0;
+            activeLiveResolveSig = nextSig; activeLiveCandidates = buildLiveCandidates(fresh); liveAttemptIdx = 0;
             if (activeLiveCandidates.length > 0) {
               await stopActiveMediaElements();
               await playLiveCandidate(activeLiveCandidates[0], ch, true, session);
@@ -4887,7 +5037,9 @@
           hideError();
           liveAvailableHeights = Array.from(new Set((hls.levels || []).map((lv) => lv.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
           hls.currentLevel = -1;
-          liveAudioOptions = extractUniqueLiveAudio((hls.audioTracks || []).map((t, idx) => ({ id: idx, lang: t.lang || t.name || "" })));
+          const rawAudio = (hls.audioTracks || []).map((t, idx) => ({ id: idx, lang: t.lang || t.name || "" }));
+          if (rawAudio.some((a) => isTamilAudioTrack(a.lang, a.lang))) markChannelHasTamilAudio(ch.id);
+          liveAudioOptions = extractUniqueLiveAudio(rawAudio);
           if (liveAudioOptions.length >= 2) {
             const tam = liveAudioOptions.find((x) => x.label === "Tamil") || liveAudioOptions[0];
             selectedLiveAudio = String(tam.id); hls.audioTrack = Number(tam.id);
@@ -4949,7 +5101,9 @@
           if (session !== playSessionId || shakaPlayer !== localShaka || String(activeChannelId) !== String(ch.id) || isSystemStopped || launchOpen || offlineOpen) return;
           hideError();
           liveAvailableHeights = Array.from(new Set(localShaka.getVariantTracks().map((t) => t.height || 0).filter((h) => h > 0))).sort((a, b) => b - a);
-          liveAudioOptions = extractUniqueLiveAudio((localShaka.getAudioLanguages() || []).map((l) => ({ id: l, lang: l })));
+          const rawAudio = (localShaka.getAudioLanguages() || []).map((l) => ({ id: l, lang: l }));
+          if (rawAudio.some((a) => isTamilAudioTrack(a.lang, a.lang))) markChannelHasTamilAudio(ch.id);
+          liveAudioOptions = extractUniqueLiveAudio(rawAudio);
           if (liveAudioOptions.length >= 2) {
             const tam = liveAudioOptions.find((x) => x.label === "Tamil") || liveAudioOptions[0];
             selectedLiveAudio = String(tam.id); localShaka.selectAudioLanguage(String(tam.id));
@@ -5029,27 +5183,27 @@
       if (!IS_NATIVE_APP || appGateOpen) return;
       if (isSystemStopped || launchOpen || offlineOpen) return;
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
-      if (!allChannels.length) return;
+      const visible = getVisibleChannels();
+      const pool = visible.length ? visible : allChannels;
+      if (!pool.length) return;
       hideError();
-      const curIdx = allChannels.findIndex((c) => activeChannelId ? String(c.id) === String(activeChannelId) : Number(c.num) === Number(activeChannelNum));
-      const nextCh = allChannels[((curIdx >= 0 ? curIdx : 0) + step + allChannels.length) % allChannels.length];
+      const curIdx = pool.findIndex((c) => activeChannelId ? String(c.id) === String(activeChannelId) : Number(c.num) === Number(activeChannelNum));
+      const nextCh = curIdx >= 0
+        ? pool[(curIdx + step + pool.length) % pool.length]
+        : pool[step > 0 ? 0 : pool.length - 1];
       playSessionId++; isZapping = true;
-      activeChannelNum = Number(nextCh.num);
-      activeChannelId = String(nextCh.id);
+      activeChannelNum = Number(nextCh.num); activeChannelId = String(nextCh.id);
       dishNum.textContent = fmtChNum(nextCh.num); dishName.textContent = nextCh.name;
       liveAvailableHeights = []; liveAudioOptions = []; selectedLiveAudio = ""; nativeAudioAutoPicked = false;
       syncPortraitMeta(); updateDrawerActiveStates();
       cleanupPlayers(!hasNativeLivePlayer()); showHud(lastHudFocusEl, 4200); showLoading(true);
       clearTimeout(zapDebounceTimer);
-      zapDebounceTimer = setTimeout(() => { isZapping = false; playChannel(nextCh, true, false); }, 120);
+      zapDebounceTimer = setTimeout(() => { isZapping = false; playChannel(nextCh, true, false); }, 100);
     }
 
     async function playChannel(ch, autoPlay = true, forceRefresh = false) {
       if (isSystemStopped || launchOpen || offlineOpen || !ch) return;
-      if (!IS_NATIVE_APP) {
-        await showLiveAppInstallGate(ch);
-        return;
-      }
+      if (!IS_NATIVE_APP) { await showLiveAppInstallGate(ch); return; }
       if (!navigator.onLine || isNetOffline) { showOfflineScreen(); return; }
       hideAppInstallGate();
 
@@ -5059,8 +5213,7 @@
       await cleanupPlayers(!hasNativeLivePlayer());
       if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
-      activeChannelNum = Number(ch.num);
-      activeChannelId = String(ch.id);
+      activeChannelNum = Number(ch.num); activeChannelId = String(ch.id);
       activeYPlayId = ""; activeYPlayIdx = -1; populatedTracksSig = "";
       forceAudioTranscode = false; forceSafeAudio = false; vodSubId = ""; subCues = []; subMaxEnd = []; subLoadedId = "";
       dishNum.textContent = fmtChNum(ch.num); dishName.textContent = ch.name;
@@ -5075,7 +5228,6 @@
       showHud(menuBtn, 3800);
       showLoading(true); sendDevicePing();
 
-      // Transparent WebView + native TextureView ExoPlayer directly behind YStream UI
       if (hasNativeLivePlayer()) {
         setNativeLiveUiActive(true);
         try {
@@ -5083,12 +5235,8 @@
             window.YStreamNative.setResizeMode(ASPECT_MODES[aspectIdx].id);
           }
           window.YStreamNative.playLiveChannel(JSON.stringify({
-            id: ch.id,
-            num: ch.num,
-            name: ch.name,
-            cat: ch.cat || "",
-            logo: ch.logo || "",
-            forceRefresh: Boolean(forceRefresh)
+            id: ch.id, num: ch.num, name: ch.name,
+            cat: ch.cat || "", logo: ch.logo || "", forceRefresh: Boolean(forceRefresh)
           }));
         } catch (err) {
           await showChannelFailure(ch, {
@@ -5108,9 +5256,7 @@
         activeLiveResolveAt = cachedLocal ? (liveResolveClientCache.get(String(ch.id))?.at || Date.now()) : Date.now();
         activeLiveResolveSig = makeLiveResolveSig(resolved);
         activeLiveCandidates = buildLiveCandidates(resolved);
-        liveAttemptIdx = 0;
-        liveForceRefreshed = Boolean(forceRefresh);
-        lastLiveErrInfo = null;
+        liveAttemptIdx = 0; liveForceRefreshed = Boolean(forceRefresh); lastLiveErrInfo = null;
         if (!activeLiveCandidates.length) {
           await showChannelFailure(ch, {
             badge: "NO STREAM",
@@ -5339,8 +5485,7 @@
           audioAutoChecked = true;
           if (typeof video.webkitAudioDecodedByteCount === "number" && video.webkitAudioDecodedByteCount === 0) {
             if (!transcodeMode || (!forceSafeAudio && vodQuality === "orig")) {
-              restartYPlayAt(maxConfirmedPos || rawCur, false, true);
-              return;
+              restartYPlayAt(maxConfirmedPos || rawCur, false, true); return;
             }
           }
         }
@@ -5351,11 +5496,8 @@
           : (Math.abs(rawCur - explicitSeekTarget) <= 2.5 || Date.now() > seekLockUntil);
         if (settled) { explicitSeekTarget = -1; seekLockUntil = 0; maxConfirmedPos = rawCur; hideLoading(); }
         else return;
-      } else if (maxConfirmedPos > 30 && rawCur < maxConfirmedPos - 35) {
-        return;
-      } else if (rawCur > maxConfirmedPos) {
-        maxConfirmedPos = rawCur;
-      }
+      } else if (maxConfirmedPos > 30 && rawCur < maxConfirmedPos - 35) return;
+      else if (rawCur > maxConfirmedPos) maxConfirmedPos = rawCur;
 
       const displayPos = getDisplayTimeNow();
       if (!isScrubbing && pendingSeekDelta === 0 && isHudVisible() && !progressRafId) renderProgressVisual(displayPos, dur);
@@ -5459,12 +5601,23 @@
 
       if (drawerOpen && !isPortraitDocked()) {
         const pane = drawerTab === "live" ? liveListPane : yplayListPane;
+        const pills = drawerTab === "live" ? Array.from(pane.querySelectorAll(".lf-pill")) : [];
         const items = Array.from(pane.querySelectorAll(".d-item"));
-        const curIdx = items.indexOf(active), now = Date.now();
+        const pIdx = pills.indexOf(active), curIdx = items.indexOf(active), now = Date.now();
         if (active === tabLive || active === tabYPlay) {
           if (dir === "LEFT" || dir === "RIGHT") { e.preventDefault(); const nt = active === tabLive ? "yplay" : "live"; selectDrawerTab(nt, true); (nt === "live" ? tabLive : tabYPlay).focus({ preventScroll: true }); }
+          else if (dir === "DOWN") {
+            e.preventDefault();
+            if (pills.length > 0) (pane.querySelector(".lf-pill.active") || pills[0]).focus({ preventScroll: true });
+            else if (items.length > 0) { lastDrawerNavAt = now; centerDrawerItem(items[0]); items[0].focus({ preventScroll: true }); }
+          } else if (ok) { e.preventDefault(); active.click(); }
+          return;
+        }
+        if (pIdx >= 0) {
+          if (dir === "LEFT" || dir === "RIGHT") { e.preventDefault(); pills[(pIdx + 1) % pills.length].focus({ preventScroll: true }); }
+          else if (dir === "UP") { e.preventDefault(); tabLive.focus({ preventScroll: true }); }
           else if (dir === "DOWN" && items.length > 0) { e.preventDefault(); lastDrawerNavAt = now; centerDrawerItem(items[0]); items[0].focus({ preventScroll: true }); }
-          else if (ok) { e.preventDefault(); active.click(); }
+          else if (ok) { e.preventDefault(); pills[pIdx].click(); }
           return;
         }
         if (curIdx >= 0) {
@@ -5472,8 +5625,11 @@
             e.preventDefault(); if (e.repeat && now - lastDrawerNavAt < 55) return; lastDrawerNavAt = now;
             if (dir === "DOWN" && curIdx < items.length - 1) { centerDrawerItem(items[curIdx + 1]); items[curIdx + 1].focus({ preventScroll: true }); }
             else if (dir === "UP") {
-              if (curIdx === 0) { cancelAnimationFrame(drawerScrollRafId); drawerScrollRafId = 0; drawerScroll.scrollTop = 0; (drawerTab === "live" ? tabLive : tabYPlay).focus({ preventScroll: true }); }
-              else { centerDrawerItem(items[curIdx - 1]); items[curIdx - 1].focus({ preventScroll: true }); }
+              if (curIdx === 0) {
+                cancelAnimationFrame(drawerScrollRafId); drawerScrollRafId = 0; drawerScroll.scrollTop = 0;
+                if (pills.length > 0) (pane.querySelector(".lf-pill.active") || pills[0]).focus({ preventScroll: true });
+                else (drawerTab === "live" ? tabLive : tabYPlay).focus({ preventScroll: true });
+              } else { centerDrawerItem(items[curIdx - 1]); items[curIdx - 1].focus({ preventScroll: true }); }
             }
           } else if (ok) { e.preventDefault(); items[curIdx].click(); }
           return;
@@ -5586,12 +5742,9 @@
         const sig = JSON.stringify(nextList.map((c) => [c.num, c.id, c.name, c.cat || "", c.logo || "", c.type || ""]));
         if (sig !== channelsSig) {
           const prevFocusedId = (!IS_MOBILE_CLIENT && drawerOpen && drawerTab === "live" && document.activeElement?.dataset?.id)
-            ? String(document.activeElement.dataset.id)
-            : "";
-          channelsSig = sig;
-          allChannels = nextList;
-          renderLiveListPane();
-          updateLaunchCounts();
+            ? String(document.activeElement.dataset.id) : "";
+          channelsSig = sig; allChannels = nextList;
+          renderLiveListPane(); updateLaunchCounts();
           if (preserveFocus && prevFocusedId) {
             const el = liveListPane.querySelector(`.d-item[data-id="${cssEsc(prevFocusedId)}"]`) || liveListPane.querySelector(".d-item");
             if (el) el.focus({ preventScroll: true });
@@ -5599,13 +5752,12 @@
           if (!isBooting && !launchOpen && !offlineOpen && isLive && !isSystemStopped) {
             const curCh = findChannelByIdOrNum(activeChannelId, activeChannelNum);
             if (curCh) {
-              activeChannelNum = Number(curCh.num);
-              activeChannelId = String(curCh.id);
-              dishNum.textContent = fmtChNum(curCh.num);
-              dishName.textContent = curCh.name;
+              activeChannelNum = Number(curCh.num); activeChannelId = String(curCh.id);
+              dishNum.textContent = fmtChNum(curCh.num); dishName.textContent = curCh.name;
               syncPortraitMeta();
             } else if (IS_NATIVE_APP && allChannels.length && !activeChannelId) {
-              playChannel(allChannels[0], true, false);
+              const firstCh = getVisibleChannels()[0] || allChannels[0];
+              if (firstCh) playChannel(firstCh, true, false);
             }
           }
         }
@@ -5645,24 +5797,21 @@
               if (!isScrubbing) renderProgressVisual(getDisplayTimeNow(), getEffectiveDuration());
             } else {
               const oldItem = prevItems.find((x) => String(x.id) === String(activeYPlayId));
+              const fallbackCh = getVisibleChannels()[0] || allChannels[0];
               if (oldItem && oldItem.source_type === "http") {
                 const oldIdx = prevItems.indexOf(oldItem);
                 showHudToast(`Link expired: ${String(oldItem.title || "Direct link").slice(0, 26)} — switching to next file`, 2600);
                 if (yplayItems.length) loadYPlay(oldIdx >= 0 && oldIdx < yplayItems.length ? oldIdx : 0, true);
-                else if (IS_NATIVE_APP && allChannels.length) playChannel(allChannels[0], true, false);
+                else if (IS_NATIVE_APP && fallbackCh) playChannel(fallbackCh, true, false);
                 else {
-                  await cleanupPlayers(true);
-                  activeYPlayId = ""; activeYPlayIdx = -1;
-                  showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
-                  syncPortraitMeta();
+                  await cleanupPlayers(true); activeYPlayId = ""; activeYPlayIdx = -1;
+                  showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot"); syncPortraitMeta();
                 }
               } else if (yplayItems.length) loadYPlay(0, true);
-              else if (IS_NATIVE_APP && allChannels.length) playChannel(allChannels[0], true, false);
+              else if (IS_NATIVE_APP && fallbackCh) playChannel(fallbackCh, true, false);
               else {
-                await cleanupPlayers(true);
-                activeYPlayId = ""; activeYPlayIdx = -1;
-                showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot");
-                syncPortraitMeta();
+                await cleanupPlayers(true); activeYPlayId = ""; activeYPlayIdx = -1;
+                showIdleStage("No files in YPlay yet", "Use /YPlay → Add in Telegram bot"); syncPortraitMeta();
               }
             }
           } else if (!isBooting && !launchOpen && !offlineOpen && !isLive && !activeYPlayId) {
