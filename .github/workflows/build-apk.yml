@@ -77,8 +77,8 @@ jobs:
                   applicationId "com.ystream.app"
                   minSdk 23
                   targetSdk 34
-                  versionCode 11
-                  versionName "11.0-FAST"
+                  versionCode 12
+                  versionName "12.0-PLUSTV-FIX"
               }
               signingConfigs {
                   permanent {
@@ -323,6 +323,7 @@ jobs:
           import org.json.JSONArray;
           import org.json.JSONObject;
 
+          import java.io.InputStream;
           import java.net.SocketTimeoutException;
           import java.net.URL;
           import java.net.URLDecoder;
@@ -366,10 +367,11 @@ jobs:
               };
               private static final String JIO_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36";
               private static final String SUNNXT_UA = "Mozilla/5.0 (Linux; Android 13; SunNXT) AppleWebKit/537.36";
+              private static final String TIVIMATE_UA = "TiviMate/5.1.0 (Linux; Android 11)";
               private static final String PREFS_NAME = "ystream_tv_prefs";
               private static final String KEY_DEVICE_ID = "device_id";
               private static final long NPOINT_CACHE_MS = 5L * 60L * 1000L;
-              private static final long RESOLVE_CACHE_MS = 90L * 1000L;
+              private static final long RESOLVE_CACHE_MS = 2L * 60L * 1000L;
 
               private boolean isTv = false;
               private boolean phoneLandscapeMode = false;
@@ -388,12 +390,16 @@ jobs:
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
               private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final OkHttpClient httpClient = new OkHttpClient.Builder()
-                      .connectionPool(new ConnectionPool(8, 2, TimeUnit.MINUTES))
+                      .connectionPool(new ConnectionPool(10, 3, TimeUnit.MINUTES))
                       .connectTimeout(5, TimeUnit.SECONDS)
                       .readTimeout(8, TimeUnit.SECONDS)
                       .retryOnConnectionFailure(true)
                       .followRedirects(true)
                       .followSslRedirects(true)
+                      .build();
+              private final OkHttpClient keyClient = httpClient.newBuilder()
+                      .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                      .readTimeout(2500, TimeUnit.MILLISECONDS)
                       .build();
 
               private boolean pageLoadedSuccessfully = false;
@@ -401,6 +407,8 @@ jobs:
               private String persistentDeviceId = "";
 
               private volatile int liveSessionSeq = 0;
+              private int activePlaybackSeq = 0;
+              private ResolvedStream activeRs = null;
               private boolean nativeLiveActive = false;
               private boolean firstFrameRendered = false;
               private long readyAtMs = 0L;
@@ -414,6 +422,7 @@ jobs:
               private final Set<String> triedVariantKeys = new HashSet<>();
               private final List<String> attemptTrail = new ArrayList<>();
               private int activeCandidateIdx = 0;
+              private boolean midStreamRefreshTried = false;
               private String lastErrBadge = "";
               private String lastErrMsg = "";
               private String lastErrDetail = "";
@@ -439,13 +448,14 @@ jobs:
                   String url = "";
                   String mimeType = "";
                   String cookie = "";
-                  String userAgent = JIO_UA;
+                  String userAgent = "";
                   String referer = "";
                   String origin = "";
                   String licenseUrl = "";
+                  String keyUrl = "";
                   String source = "direct";
                   boolean useDefaultHttp = false;
-                  boolean multiSession = true;
+                  boolean multiSession = false;
                   Map<String, String> extraHeaders = new HashMap<>();
                   Map<String, String> clearKeys = new LinkedHashMap<>();
 
@@ -458,6 +468,7 @@ jobs:
                       c.referer = this.referer;
                       c.origin = this.origin;
                       c.licenseUrl = this.licenseUrl;
+                      c.keyUrl = this.keyUrl;
                       c.source = nextSource;
                       c.useDefaultHttp = nextDefaultHttp;
                       c.multiSession = nextMultiSession;
@@ -686,6 +697,107 @@ jobs:
                           ViewGroup.LayoutParams.MATCH_PARENT));
               }
 
+              private void ensureExoPlayer() {
+                  if (exoPlayer != null) return;
+                  DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                          .setBufferDurationsMs(2000, 12000, 500, 1500)
+                          .setPrioritizeTimeOverSizeThresholds(true)
+                          .build();
+
+                  DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+                          .setEnableDecoderFallback(true);
+
+                  exoPlayer = new ExoPlayer.Builder(this, renderersFactory)
+                          .setLoadControl(loadControl)
+                          .build();
+
+                  playerView.setPlayer(exoPlayer);
+                  exoPlayer.addListener(new Player.Listener() {
+                      @Override
+                      public void onRenderedFirstFrame() {
+                          final int seq = activePlaybackSeq;
+                          if (seq != liveSessionSeq || !nativeLiveActive) return;
+                          firstFrameRendered = true;
+                          if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
+                          cancelLiveTimers();
+                          notifyWebLiveState("playing", currentLiveId, currentLiveNum, "", "", "", 0);
+                      }
+
+                      @Override
+                      public void onPlaybackStateChanged(int state) {
+                          final int seq = activePlaybackSeq;
+                          if (seq != liveSessionSeq || !nativeLiveActive) return;
+                          if (state == Player.STATE_BUFFERING) {
+                              notifyWebLiveState("buffering", currentLiveId, currentLiveNum, "", "", "", 0);
+                          } else if (state == Player.STATE_READY) {
+                              if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
+                              if (firstFrameRendered) {
+                                  cancelLiveTimers();
+                                  notifyWebLiveState("playing", currentLiveId, currentLiveNum, "", "", "", 0);
+                              } else {
+                                  if (readyFallbackRunnable != null) mainHandler.removeCallbacks(readyFallbackRunnable);
+                                  readyFallbackRunnable = () -> {
+                                      if (seq == liveSessionSeq && nativeLiveActive && !firstFrameRendered
+                                              && exoPlayer != null && exoPlayer.getPlaybackState() == Player.STATE_READY) {
+                                          firstFrameRendered = true;
+                                          cancelLiveTimers();
+                                          notifyWebLiveState("playing", currentLiveId, currentLiveNum, "", "", "", 0);
+                                      }
+                                  };
+                                  mainHandler.postDelayed(readyFallbackRunnable, 1200);
+                              }
+                          }
+                      }
+
+                      @Override
+                      public void onTracksChanged(Tracks tracks) {
+                          if (activePlaybackSeq != liveSessionSeq || !nativeLiveActive) return;
+                          sendTracksToWeb(tracks);
+                      }
+
+                      @Override
+                      public void onPlayerError(PlaybackException error) {
+                          final int seq = activePlaybackSeq;
+                          final ResolvedStream rs = activeRs;
+                          if (seq != liveSessionSeq || !nativeLiveActive || rs == null) return;
+                          cancelLiveTimers();
+                          int httpCode = extractHttpCode(error);
+                          String badge = httpCode >= 400 ? ("HTTP " + httpCode) : shortErrorBadge(error);
+                          String msg = friendlyErrorMessage(httpCode, error);
+                          String causeStr = extractCauseSummary(error);
+                          String modeTag = (rs.useDefaultHttp ? "def" : "ok") + "/" + (rs.multiSession ? "ms1" : "ms0");
+                          long playedMs = readyAtMs > 0L ? (System.currentTimeMillis() - readyAtMs) : 0L;
+                          String host = extractHost(rs.url);
+                          StringBuilder det = new StringBuilder();
+                          if (!causeStr.isEmpty()) det.append("cause:").append(causeStr).append(" | ");
+                          det.append(host)
+                                  .append(" | src:").append(rs.source).append("(").append(modeTag).append(")")
+                                  .append(" | ck:").append(ckDiag(rs.clearKeys))
+                                  .append(" | cookieLen:").append(rs.cookie == null ? 0 : rs.cookie.length());
+                          if (playedMs > 0L) det.append(" | played:").append(playedMs).append("ms");
+                          det.append(" | ").append(error != null ? error.getErrorCodeName() : "ERR");
+
+                          boolean isJioStream = rs.url.contains("jio.com");
+                          if (playedMs > 15000L && httpCode == 403 && isJioStream && !midStreamRefreshTried) {
+                              midStreamRefreshTried = true;
+                              resolveCache.remove(currentLiveId);
+                              JSONObject retryPayload = new JSONObject();
+                              try {
+                                  retryPayload.put("id", currentLiveId);
+                                  retryPayload.put("num", currentLiveNum);
+                                  retryPayload.put("name", currentLiveName);
+                                  retryPayload.put("forceRefresh", true);
+                              } catch (Exception ignored) {}
+                              startNativeLiveChannel(retryPayload.toString());
+                              return;
+                          }
+
+                          boolean fatalUrl = (httpCode == 404 || httpCode == 410);
+                          handleCandidateFailure(seq, currentLiveId, currentLiveNum, rs, badge, msg, det.toString(), httpCode, fatalUrl);
+                      }
+                  });
+              }
+
               private void cancelLiveTimers() {
                   if (watchdogRunnable != null) {
                       mainHandler.removeCallbacks(watchdogRunnable);
@@ -697,8 +809,20 @@ jobs:
                   }
               }
 
+              private void stopExoSoft() {
+                  cancelLiveTimers();
+                  activeRs = null;
+                  if (exoPlayer != null) {
+                      try {
+                          exoPlayer.stop();
+                          exoPlayer.clearMediaItems();
+                      } catch (Exception ignored) {}
+                  }
+              }
+
               private void releaseExoPlayer() {
                   cancelLiveTimers();
+                  activeRs = null;
                   if (exoPlayer != null) {
                       try {
                           exoPlayer.stop();
@@ -713,11 +837,13 @@ jobs:
 
               private void stopNativeLiveChannel() {
                   liveSessionSeq++;
+                  activePlaybackSeq = liveSessionSeq;
                   nativeLiveActive = false;
                   firstFrameRendered = false;
                   readyAtMs = 0L;
                   resolverDone = true;
                   waitingForMoreCandidates = false;
+                  midStreamRefreshTried = false;
                   activeCandidates.clear();
                   triedVariantKeys.clear();
                   attemptTrail.clear();
@@ -733,15 +859,20 @@ jobs:
                   int num = 0;
                   String name = "Live TV";
                   boolean forceRefresh = false;
+                  JSONObject directObj = null;
                   try {
                       JSONObject obj = new JSONObject(jsonPayload == null ? "{}" : jsonPayload);
                       id = obj.optString("id", "").trim();
                       num = obj.optInt("num", 0);
                       name = obj.optString("name", "Live TV").trim();
                       forceRefresh = obj.optBoolean("forceRefresh", false);
+                      if (obj.has("url") || obj.has("channel_url") || obj.has("mpd_url")) {
+                          directObj = obj;
+                      }
                   } catch (Exception ignored) {}
 
                   final int seq = ++liveSessionSeq;
+                  activePlaybackSeq = seq;
                   currentLiveId = id;
                   currentLiveNum = num;
                   currentLiveName = name;
@@ -750,6 +881,7 @@ jobs:
                   readyAtMs = 0L;
                   resolverDone = false;
                   waitingForMoreCandidates = false;
+                  midStreamRefreshTried = false;
                   activeCandidates.clear();
                   triedVariantKeys.clear();
                   attemptTrail.clear();
@@ -758,7 +890,9 @@ jobs:
                   lastErrMsg = "";
                   lastErrDetail = "";
                   lastErrHttpCode = 0;
-                  releaseExoPlayer();
+
+                  // Keep ExoPlayer warm between Live TV zaps for PlusTV-like switching speed
+                  stopExoSoft();
 
                   if (rootLayout != null) {
                       rootLayout.setBackgroundColor(isTv || phoneLandscapeMode ? Color.BLACK : Color.parseColor("#070A10"));
@@ -768,10 +902,11 @@ jobs:
 
                   notifyWebLiveState("buffering", id, num, "", "", "", 0);
 
-                  if (forceRefresh && !id.isEmpty()) {
-                      resolveCache.remove(id);
-                  } else if (!id.isEmpty()) {
-                      CachedResolve cached = resolveCache.get(id);
+                  String cacheKey = buildCacheKey(id, name);
+                  if (forceRefresh && !cacheKey.isEmpty()) {
+                      resolveCache.remove(cacheKey);
+                  } else if (!cacheKey.isEmpty()) {
+                      CachedResolve cached = resolveCache.get(cacheKey);
                       if (cached != null && (System.currentTimeMillis() - cached.atMs) < RESOLVE_CACHE_MS && !cached.items.isEmpty()) {
                           resolverDone = true;
                           activeCandidates.addAll(cached.items);
@@ -784,7 +919,12 @@ jobs:
                   final int targetNum = num;
                   final String targetName = name;
                   final boolean refreshFlag = forceRefresh;
-                  ioPool.execute(() -> resolveCandidatesStreaming(seq, targetId, targetNum, targetName, refreshFlag));
+                  final JSONObject directInfo = directObj;
+                  ioPool.execute(() -> resolveCandidatesStreaming(seq, targetId, targetNum, targetName, refreshFlag, directInfo));
+              }
+
+              private String buildCacheKey(String id, String name) {
+                  return (id == null ? "" : id.trim()) + "|" + normalizeName(name);
               }
 
               private String sanitizeHeaderValue(String v) {
@@ -824,16 +964,6 @@ jobs:
                   return sb.toString();
               }
 
-              private boolean isHex(String s) {
-                  if (s == null || s.isEmpty()) return false;
-                  for (int i = 0; i < s.length(); i++) {
-                      char c = s.charAt(i);
-                      boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                      if (!ok) return false;
-                  }
-                  return true;
-              }
-
               private byte[] hexToBytes(String hex) {
                   int len = hex.length();
                   byte[] data = new byte[len / 2];
@@ -847,11 +977,13 @@ jobs:
               private String keyToBase64Url(String raw) {
                   if (raw == null) return "";
                   String trimmed = raw.trim();
-                  if (trimmed.isEmpty()) return "";
+                  if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed) || "0000".equals(trimmed)) return "";
                   String noDash = trimmed.replace("-", "");
-                  if (noDash.length() >= 16 && noDash.length() % 2 == 0 && isHex(noDash)) {
-                      return Base64.encodeToString(hexToBytes(noDash), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                  String hexOnly = noDash.replaceAll("[^0-9a-fA-F]", "");
+                  if (hexOnly.length() >= 16 && hexOnly.length() % 2 == 0 && hexOnly.length() == noDash.length()) {
+                      return Base64.encodeToString(hexToBytes(hexOnly), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
                   }
+                  if (trimmed.length() < 16) return "";
                   String b64 = trimmed.replace('+', '-').replace('/', '_');
                   while (b64.endsWith("=")) b64 = b64.substring(0, b64.length() - 1);
                   return b64;
@@ -874,14 +1006,15 @@ jobs:
                   String k1 = kid.trim();
                   String k2 = keyVal.trim();
                   if (k1.isEmpty() || k2.isEmpty() || "null".equalsIgnoreCase(k1) || "null".equalsIgnoreCase(k2)) return;
+                  if ("0000".equals(k1) || "0000".equals(k2) || k1.length() < 16 || k2.length() < 16) return;
                   out.put(k1, k2);
               }
 
               private void parseClearKeyString(String raw, ResolvedStream rs) {
                   if (raw == null) return;
                   String s = urlDecodeSafe(raw).trim();
-                  if (s.isEmpty() || "null".equalsIgnoreCase(s)) return;
-                  if (s.startsWith("http://") || s.startsWith("https://")) {
+                  if (s.isEmpty() || "null".equalsIgnoreCase(s) || "0000:0000".equals(s)) return;
+                  if (s.toLowerCase(Locale.US).startsWith("http://") || s.toLowerCase(Locale.US).startsWith("https://")) {
                       if (TextUtils.isEmpty(rs.licenseUrl)) rs.licenseUrl = s;
                       return;
                   }
@@ -899,7 +1032,9 @@ jobs:
 
               private void parseClearKeysFromObject(JSONObject obj, ResolvedStream rs) {
                   if (obj == null) return;
-                  String[] arrFields = {"clear_keys", "clearKeys", "clearkey", "clearkeys", "drm_keys", "keys"};
+
+                  // Priority 1: all_keys (PlusTV JioTV API multi-key format)
+                  String[] arrFields = {"all_keys", "clear_keys", "clearKeys", "clearkey", "clearkeys", "drm_keys", "keys"};
                   for (String f : arrFields) {
                       if (!obj.has(f)) continue;
                       JSONArray arr = obj.optJSONArray(f);
@@ -929,11 +1064,17 @@ jobs:
                   JSONObject drmObj = obj.optJSONObject("drm");
                   if (drmObj != null) parseClearKeysFromObject(drmObj, rs);
 
+                  // Priority 2: keyId / key (including SET HD comma-separated kid:key inside keyId!)
                   String singleKid = obj.optString("keyId", obj.optString("key_id", obj.optString("kid", ""))).trim();
                   String singleKey = obj.optString("key", obj.optString("drm_key", obj.optString("drmKey", ""))).trim();
-                  if (!singleKid.isEmpty() && !singleKey.isEmpty() && singleKey.indexOf(':') == -1) {
+                  if (singleKid.toLowerCase(Locale.US).startsWith("http")) {
+                      if (TextUtils.isEmpty(rs.licenseUrl)) rs.licenseUrl = singleKid;
+                  } else if (singleKid.indexOf(':') != -1) {
+                      parseClearKeyString(singleKid, rs);
+                  } else if (!singleKid.isEmpty() && !singleKey.isEmpty() && singleKey.indexOf(':') == -1) {
                       addClearKeyPair(singleKid, singleKey, rs.clearKeys);
-                  } else if (!singleKey.isEmpty()) {
+                  }
+                  if (!singleKey.isEmpty() && (singleKey.indexOf(':') != -1 || singleKey.startsWith("{") || singleKey.toLowerCase(Locale.US).startsWith("http"))) {
                       parseClearKeyString(singleKey, rs);
                   }
 
@@ -941,6 +1082,11 @@ jobs:
                   for (String lf : licFields) {
                       String v = obj.optString(lf, "").trim();
                       if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) parseClearKeyString(v, rs);
+                  }
+
+                  String ku = obj.optString("key_url", obj.optString("keyUrl", "")).trim();
+                  if (!ku.isEmpty() && !"null".equalsIgnoreCase(ku) && ku.startsWith("http")) {
+                      rs.keyUrl = ku;
                   }
               }
 
@@ -971,6 +1117,7 @@ jobs:
                   String s = rawUrl.trim();
                   int pipe = s.indexOf('|');
                   String cleanUrl = sanitizeHeaderValue(pipe >= 0 ? s.substring(0, pipe) : s);
+                  if (cleanUrl.contains("b pk-tv")) cleanUrl = cleanUrl.replace("b pk-tv", "bpk-tv");
                   if (cleanUrl.endsWith("?")) cleanUrl = cleanUrl.substring(0, cleanUrl.length() - 1);
                   rs.url = cleanUrl;
 
@@ -1009,7 +1156,40 @@ jobs:
                   return "";
               }
 
-              private String extractJsonObject(String raw) {
+              private String sniffRemoteMimeType(ResolvedStream rs) {
+                  if (rs == null || TextUtils.isEmpty(rs.url)) return "";
+                  try {
+                      Request.Builder b = new Request.Builder().url(rs.url).get();
+                      if (rs.url.contains("jio.com")) {
+                          b.header("User-Agent", JIO_UA);
+                          if (!TextUtils.isEmpty(rs.cookie)) b.header("Cookie", rs.cookie);
+                      } else if (rs.url.contains("sunnxt.com")) {
+                          b.header("User-Agent", SUNNXT_UA);
+                          b.header("Referer", "https://www.sunnxt.com/");
+                          b.header("Origin", "https://www.sunnxt.com");
+                      } else {
+                          b.header("User-Agent", TextUtils.isEmpty(rs.userAgent) ? TIVIMATE_UA : rs.userAgent);
+                      }
+                      try (Response res = keyClient.newCall(b.build()).execute()) {
+                          String ct = res.header("Content-Type", "").toLowerCase(Locale.US);
+                          if (ct.contains("dash+xml")) return MimeTypes.APPLICATION_MPD;
+                          if (ct.contains("mpegurl")) return MimeTypes.APPLICATION_M3U8;
+                          if (res.isSuccessful() && res.body() != null) {
+                              InputStream in = res.body().byteStream();
+                              byte[] buf = new byte[4096];
+                              int n = in.read(buf);
+                              if (n > 0) {
+                                  String head = new String(buf, 0, n, StandardCharsets.UTF_8).replace("\uFEFF", "").trim();
+                                  if (head.startsWith("#EXTM3U")) return MimeTypes.APPLICATION_M3U8;
+                                  if (head.contains("<MPD")) return MimeTypes.APPLICATION_MPD;
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  return "";
+              }
+
+              private JSONObject extractJioStreamJson(String raw) {
                   if (raw == null) return null;
                   String txt = raw.replace("\uFEFF", "").trim();
                   int pos = 0;
@@ -1039,12 +1219,19 @@ jobs:
                       try {
                           JSONObject parsed = new JSONObject(cand);
                           JSONObject obj = (parsed.has("data") && parsed.optJSONObject("data") != null
-                                  && !parsed.has("mpd_url") && !parsed.has("ready_to_use_link") && !parsed.has("url"))
+                                  && !parsed.has("mpd_url") && !parsed.has("ready_to_use_link"))
                                   ? parsed.optJSONObject("data")
                                   : parsed;
-                          if (obj != null && (obj.has("mpd_url") || obj.has("ready_to_use_link") || obj.has("url")
-                                  || obj.has("stream_url") || obj.has("channel_url") || obj.has("m3u8_url") || obj.has("play_url") || obj.has("link"))) {
-                              return obj.toString();
+                          if (obj != null) {
+                              String st = obj.optString("status", "success").trim().toLowerCase(Locale.US);
+                              String mpd = obj.optString("mpd_url", "").trim();
+                              String ready = obj.optString("ready_to_use_link", "").trim();
+                              String ck = cleanCookie(obj.optString("cookie", ""));
+                              boolean hasUrl = (!mpd.isEmpty() && !"null".equalsIgnoreCase(mpd))
+                                      || (!ready.isEmpty() && !"null".equalsIgnoreCase(ready));
+                              if (!"failure".equals(st) && !"error".equals(st) && hasUrl && !ck.isEmpty()) {
+                                  return obj;
+                              }
                           }
                       } catch (Exception ignored) {}
                       pos = end + 1;
@@ -1052,13 +1239,13 @@ jobs:
                   return null;
               }
 
-              private String httpGetText(String url, String ua) {
+              private String httpGetText(OkHttpClient client, String url, String ua) {
                   try {
                       Request.Builder b = new Request.Builder().url(url).get();
                       String cleanUa = sanitizeHeaderValue(ua);
                       if (!cleanUa.isEmpty()) b.header("User-Agent", cleanUa);
                       b.header("Accept", "application/json, text/plain, */*");
-                      try (Response res = httpClient.newCall(b.build()).execute()) {
+                      try (Response res = client.newCall(b.build()).execute()) {
                           if (!res.isSuccessful() || res.body() == null) return null;
                           return res.body().string();
                       }
@@ -1073,7 +1260,7 @@ jobs:
                           return npointChannelsCache;
                       }
                   }
-                  String raw = httpGetText(PLUSTV_API + "?v=" + System.currentTimeMillis(), "PlusTV/1.0");
+                  String raw = httpGetText(httpClient, PLUSTV_API + "?v=" + System.currentTimeMillis(), "PlusTV/1.0");
                   if (raw == null || raw.trim().isEmpty()) {
                       synchronized (npointLock) { return npointChannelsCache; }
                   }
@@ -1127,13 +1314,27 @@ jobs:
                   parseClearKeysFromObject(obj, rs);
                   applyPipeAndUrl(rawUrl, rs);
 
-                  if (rs.url.contains("sunnxt.com")) {
-                      if (TextUtils.isEmpty(topUa) && JIO_UA.equals(rs.userAgent)) rs.userAgent = SUNNXT_UA;
+                  if (rs.url.contains("jio.com")) {
+                      if (TextUtils.isEmpty(rs.userAgent) || TIVIMATE_UA.equals(rs.userAgent)) rs.userAgent = JIO_UA;
+                  } else if (rs.url.contains("sunnxt.com")) {
+                      if (TextUtils.isEmpty(topUa)) rs.userAgent = SUNNXT_UA;
                       if (TextUtils.isEmpty(rs.referer)) rs.referer = "https://www.sunnxt.com/";
                       if (TextUtils.isEmpty(rs.origin)) rs.origin = "https://www.sunnxt.com";
+                  } else if (TextUtils.isEmpty(rs.userAgent)) {
+                      rs.userAgent = TIVIMATE_UA;
                   }
+
                   rs.mimeType = detectMimeType(rs.url, obj.optString("type", ""));
                   return rs.url.startsWith("http") ? rs : null;
+              }
+
+              private void tryFillKeyFromKeyUrl(ResolvedStream rs) {
+                  if (rs == null || !rs.clearKeys.isEmpty() || !TextUtils.isEmpty(rs.licenseUrl) || TextUtils.isEmpty(rs.keyUrl)) return;
+                  if (rs.url.contains("jio.com") || rs.url.contains("sunnxt.com")) return;
+                  String body = httpGetText(keyClient, rs.keyUrl, TIVIMATE_UA);
+                  if (body != null && !body.trim().isEmpty()) {
+                      parseClearKeyString(body.trim(), rs);
+                  }
               }
 
               private String firstNonEmpty(JSONObject obj, String... keys) {
@@ -1147,11 +1348,14 @@ jobs:
 
               private JSONObject findNpointMatch(JSONArray channels, String id, String targetNormName) {
                   if (channels == null) return null;
-                  for (int i = 0; i < channels.length(); i++) {
-                      JSONObject c = channels.optJSONObject(i);
-                      if (c == null) continue;
-                      String cid = firstNonEmpty(c, "id", "channel_id", "chno", "tvg-id", "tvg_id");
-                      if (!id.isEmpty() && id.equals(cid)) return c;
+                  if (!id.isEmpty() && !targetNormName.isEmpty()) {
+                      for (int i = 0; i < channels.length(); i++) {
+                          JSONObject c = channels.optJSONObject(i);
+                          if (c == null) continue;
+                          String cid = firstNonEmpty(c, "id", "channel_id", "chno", "tvg-id", "tvg_id");
+                          String cn = normalizeName(firstNonEmpty(c, "name", "channel_name", "title"));
+                          if (id.equals(cid) && targetNormName.equals(cn)) return c;
+                      }
                   }
                   if (!targetNormName.isEmpty()) {
                       for (int i = 0; i < channels.length(); i++) {
@@ -1159,6 +1363,14 @@ jobs:
                           if (c == null) continue;
                           String cn = normalizeName(firstNonEmpty(c, "name", "channel_name", "title"));
                           if (!cn.isEmpty() && cn.equals(targetNormName)) return c;
+                      }
+                  }
+                  if (!id.isEmpty()) {
+                      for (int i = 0; i < channels.length(); i++) {
+                          JSONObject c = channels.optJSONObject(i);
+                          if (c == null) continue;
+                          String cid = firstNonEmpty(c, "id", "channel_id", "chno", "tvg-id", "tvg_id");
+                          if (id.equals(cid)) return c;
                       }
                   }
                   return null;
@@ -1180,53 +1392,49 @@ jobs:
                   });
               }
 
-              private void resolveCandidatesStreaming(int seq, String id, int num, String name, boolean forceRefresh) {
+              private void resolveCandidatesStreaming(int seq, String id, int num, String name, boolean forceRefresh, JSONObject directObj) {
                   String effectiveId = id == null ? "" : id.trim();
                   String targetNormName = normalizeName(name);
                   List<ResolvedStream> collected = Collections.synchronizedList(new ArrayList<>());
                   AtomicBoolean foundDirectNonJio = new AtomicBoolean(false);
+                  ResolvedStream npointJioBackup = null;
                   boolean looksJio = true;
 
-                  JSONArray cachedNp = null;
-                  synchronized (npointLock) {
-                      if (!forceRefresh) cachedNp = npointChannelsCache;
+                  JSONObject match = directObj;
+                  if (match == null) {
+                      JSONArray np = getNpointChannels(forceRefresh);
+                      match = findNpointMatch(np, effectiveId, targetNormName);
                   }
-                  if (cachedNp != null) {
-                      JSONObject match = findNpointMatch(cachedNp, effectiveId, targetNormName);
-                      if (match != null) {
-                          if (effectiveId.isEmpty()) effectiveId = firstNonEmpty(match, "id", "channel_id", "chno");
-                          String rawUrl = firstNonEmpty(match, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
-                          String lowUrl = rawUrl.toLowerCase(Locale.US);
-                          String catLow = firstNonEmpty(match, "cat", "category", "source", "provider").toLowerCase(Locale.US);
-                          looksJio = lowUrl.isEmpty() || lowUrl.contains("jio.com") || lowUrl.contains("jiotv")
-                                  || lowUrl.contains("plustvapi") || lowUrl.contains("geolive") || catLow.contains("jio");
-                          if (!looksJio && !rawUrl.isEmpty()) {
-                              ResolvedStream nrs = parseStreamJsonObject(match, "npoint", JIO_UA);
-                              if (nrs != null) {
-                                  foundDirectNonJio.set(true);
-                                  collected.add(nrs);
-                                  postCandidateOnMain(seq, effectiveId, num, nrs);
-                                  if (nrs.url.contains("sunnxt.com") && nrs.url.contains(".mpd") && nrs.url.contains("?")) {
-                                      ResolvedStream cleanSun = nrs.copyWith(false, true, "npoint-sunclean");
-                                      cleanSun.url = nrs.url.substring(0, nrs.url.indexOf('?'));
-                                      cleanSun.mimeType = MimeTypes.APPLICATION_MPD;
-                                      collected.add(cleanSun);
-                                      postCandidateOnMain(seq, effectiveId, num, cleanSun);
-                                  }
-                              }
-                          } else if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
-                              String wRaw = httpGetText(rawUrl, JIO_UA);
-                              String wJson = extractJsonObject(wRaw);
-                              if (wJson != null) {
-                                  try {
-                                      ResolvedStream wrs = parseStreamJsonObject(new JSONObject(wJson), "npoint-api", JIO_UA);
-                                      if (wrs != null) {
-                                          collected.add(wrs);
-                                          postCandidateOnMain(seq, effectiveId, num, wrs);
-                                      }
-                                  } catch (Exception ignored) {}
+
+                  if (match != null) {
+                      if (effectiveId.isEmpty()) effectiveId = firstNonEmpty(match, "id", "channel_id", "chno");
+                      String rawUrl = firstNonEmpty(match, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
+                      String lowUrl = rawUrl.toLowerCase(Locale.US);
+                      String catLow = firstNonEmpty(match, "cat", "category", "source", "provider").toLowerCase(Locale.US);
+                      looksJio = lowUrl.isEmpty() || lowUrl.contains("jio.com") || lowUrl.contains("jiotvpl")
+                              || lowUrl.contains("jiotv") || lowUrl.contains("plustvapi") || lowUrl.contains("geolive") || catLow.contains("jio");
+
+                      if (!looksJio && !rawUrl.isEmpty()) {
+                          String defUa = lowUrl.contains("sunnxt.com") ? SUNNXT_UA : TIVIMATE_UA;
+                          ResolvedStream nrs = parseStreamJsonObject(match, "npoint", defUa);
+                          if (nrs != null) {
+                              foundDirectNonJio.set(true);
+                              if (TextUtils.isEmpty(nrs.mimeType)) nrs.mimeType = sniffRemoteMimeType(nrs);
+                              tryFillKeyFromKeyUrl(nrs);
+                              collected.add(nrs);
+                              postCandidateOnMain(seq, effectiveId, num, nrs);
+                          }
+                      } else if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
+                          JSONObject wObj = extractJioStreamJson(httpGetText(httpClient, rawUrl, JIO_UA));
+                          if (wObj != null) {
+                              ResolvedStream wrs = parseStreamJsonObject(wObj, "npoint-api", JIO_UA);
+                              if (wrs != null) {
+                                  collected.add(wrs);
+                                  postCandidateOnMain(seq, effectiveId, num, wrs);
                               }
                           }
+                      } else if (!rawUrl.isEmpty()) {
+                          npointJioBackup = parseStreamJsonObject(match, "npoint-jio", JIO_UA);
                       }
                   }
 
@@ -1236,34 +1444,16 @@ jobs:
                       CompletionService<ResolvedStream> cs = new ExecutorCompletionService<>(ioPool);
                       int submitted = 0;
                       final String jioId = effectiveId;
-                      if (cachedNp == null) {
-                          submitted++;
-                          cs.submit(() -> {
-                              JSONArray np = getNpointChannels(forceRefresh);
-                              JSONObject m = findNpointMatch(np, jioId, targetNormName);
-                              if (m == null) return null;
-                              String rawUrl = firstNonEmpty(m, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
-                              String lowUrl = rawUrl.toLowerCase(Locale.US);
-                              if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
-                                  String wJson = extractJsonObject(httpGetText(rawUrl, JIO_UA));
-                                  return wJson != null ? parseStreamJsonObject(new JSONObject(wJson), "npoint-api", JIO_UA) : null;
-                              }
-                              if (!rawUrl.isEmpty() && !lowUrl.contains("jio.com") && !lowUrl.contains("jiotv")) {
-                                  return parseStreamJsonObject(m, "npoint", JIO_UA);
-                              }
-                              return null;
-                          });
-                      }
                       for (String apiBase : JIO_APIS) {
                           String tmpHost = "jio-api";
                           try { tmpHost = new URL(apiBase).getHost(); } catch (Exception ignored) {}
                           final String host = tmpHost;
                           submitted++;
                           cs.submit(() -> {
-                              String raw = httpGetText(apiBase + URLEncoder.encode(jioId, "UTF-8"), JIO_UA);
-                              String jStr = extractJsonObject(raw);
-                              if (jStr == null) return null;
-                              return parseStreamJsonObject(new JSONObject(jStr), host, JIO_UA);
+                              String raw = httpGetText(httpClient, apiBase + URLEncoder.encode(jioId, "UTF-8"), JIO_UA);
+                              JSONObject jObj = extractJioStreamJson(raw);
+                              if (jObj == null) return null;
+                              return parseStreamJsonObject(jObj, host, JIO_UA);
                           });
                       }
 
@@ -1286,22 +1476,24 @@ jobs:
 
                   if (seq != liveSessionSeq || !nativeLiveActive) return;
 
+                  if (npointJioBackup != null && collected.isEmpty()) {
+                      collected.add(npointJioBackup);
+                      postCandidateOnMain(seq, effectiveId, num, npointJioBackup);
+                  }
+
                   if (collected.isEmpty() && !effectiveId.isEmpty()) {
                       try {
                           String resUrl = WORKER_URL + "/api/live/resolve/" + URLEncoder.encode(effectiveId, "UTF-8")
                                   + "?refresh=" + (forceRefresh ? "1" : "0") + "&t=" + System.currentTimeMillis();
-                          String raw = httpGetText(resUrl, JIO_UA);
+                          String raw = httpGetText(httpClient, resUrl, JIO_UA);
                           if (raw != null) {
                               JSONObject j = new JSONObject(raw);
                               String directUrl = j.optString("direct_url", "").trim();
                               if (directUrl.startsWith("http")) {
+                                  String defUa = directUrl.contains("sunnxt.com") ? SUNNXT_UA : (directUrl.contains("jio.com") ? JIO_UA : TIVIMATE_UA);
                                   ResolvedStream wr = new ResolvedStream();
                                   wr.source = "server-resolve";
-                                  wr.userAgent = directUrl.contains("sunnxt.com") ? SUNNXT_UA : JIO_UA;
-                                  if (directUrl.contains("sunnxt.com")) {
-                                      wr.referer = "https://www.sunnxt.com/";
-                                      wr.origin = "https://www.sunnxt.com";
-                                  }
+                                  wr.userAgent = defUa;
                                   applyPipeAndUrl(directUrl, wr);
                                   parseHeadersObject(j.optJSONObject("headers"), wr);
                                   parseClearKeysFromObject(j, wr);
@@ -1313,8 +1505,9 @@ jobs:
                       } catch (Exception ignored) {}
                   }
 
-                  if (!collected.isEmpty() && !effectiveId.isEmpty()) {
-                      resolveCache.put(effectiveId, new CachedResolve(System.currentTimeMillis(), new ArrayList<>(collected)));
+                  String cacheKey = buildCacheKey(effectiveId, name);
+                  if (!collected.isEmpty() && !cacheKey.isEmpty()) {
+                      resolveCache.put(cacheKey, new CachedResolve(System.currentTimeMillis(), new ArrayList<>(collected)));
                   }
 
                   final String finalId = effectiveId;
@@ -1349,144 +1542,100 @@ jobs:
                   }
 
                   activeCandidateIdx = idx;
+                  activePlaybackSeq = seq;
+                  activeRs = rs;
                   firstFrameRendered = false;
                   readyAtMs = 0L;
-                  releaseExoPlayer();
 
-                  final String host = extractHost(rs.url);
-                  Map<String, String> headers = new HashMap<>();
+                  ensureExoPlayer();
+                  stopExoSoft();
+                  activeRs = rs;
+
+                  final String streamUrl = rs.url;
+                  final String cookieHdr = rs.cookie == null ? "" : rs.cookie;
+                  final String refHdr = rs.referer == null ? "" : rs.referer;
+                  final String origHdr = rs.origin == null ? "" : rs.origin;
+                  final String cleanUa = sanitizeHeaderValue(
+                          !TextUtils.isEmpty(rs.userAgent) ? rs.userAgent
+                                  : (streamUrl.contains("jio.com") ? JIO_UA : (streamUrl.contains("sunnxt.com") ? SUNNXT_UA : TIVIMATE_UA)));
+                  final Map<String, String> extraCopy = new HashMap<>();
                   for (Map.Entry<String, String> e : rs.extraHeaders.entrySet()) {
                       String k = sanitizeHeaderValue(e.getKey());
                       String v = sanitizeHeaderValue(e.getValue());
-                      if (!k.isEmpty() && !v.isEmpty()) headers.put(k, v);
+                      if (!k.isEmpty() && !v.isEmpty()) extraCopy.put(k, v);
                   }
-                  if (!TextUtils.isEmpty(rs.cookie)) headers.put("Cookie", rs.cookie);
-                  if (!TextUtils.isEmpty(rs.referer)) headers.put("Referer", rs.referer);
-                  if (!TextUtils.isEmpty(rs.origin)) headers.put("Origin", rs.origin);
-                  headers.remove("User-Agent");
-                  headers.remove("user-agent");
 
-                  String cleanUa = sanitizeHeaderValue(TextUtils.isEmpty(rs.userAgent) ? JIO_UA : rs.userAgent);
                   DataSource.Factory dsFactory;
                   if (rs.useDefaultHttp) {
+                      Map<String, String> defHdrs = new HashMap<>(extraCopy);
+                      if (streamUrl.contains("jio.com")) {
+                          if (!cookieHdr.isEmpty()) defHdrs.put("Cookie", cookieHdr);
+                      } else if (streamUrl.contains("sunnxt.com")) {
+                          defHdrs.put("Referer", refHdr.isEmpty() ? "https://www.sunnxt.com/" : refHdr);
+                          defHdrs.put("Origin", origHdr.isEmpty() ? "https://www.sunnxt.com" : origHdr);
+                      } else {
+                          if (!cookieHdr.isEmpty()) defHdrs.put("Cookie", cookieHdr);
+                          if (!refHdr.isEmpty()) defHdrs.put("Referer", refHdr);
+                          if (!origHdr.isEmpty()) defHdrs.put("Origin", origHdr);
+                      }
                       dsFactory = new DefaultHttpDataSource.Factory()
                               .setUserAgent(cleanUa)
                               .setAllowCrossProtocolRedirects(true)
                               .setConnectTimeoutMs(4500)
                               .setReadTimeoutMs(7000)
-                              .setDefaultRequestProperties(headers);
+                              .setDefaultRequestProperties(defHdrs);
                   } else {
-                      dsFactory = new OkHttpDataSource.Factory(httpClient)
-                              .setUserAgent(cleanUa)
-                              .setDefaultRequestProperties(headers);
+                      // Mirror PlusTV's exact per-source OkHttp Interceptor while sharing the ConnectionPool
+                      OkHttpClient scopedClient = httpClient.newBuilder()
+                              .addInterceptor(chain -> {
+                                  Request.Builder rb = chain.request().newBuilder();
+                                  if (streamUrl.contains("jio.com")) {
+                                      rb.header("User-Agent", JIO_UA);
+                                      if (!cookieHdr.isEmpty()) rb.header("Cookie", cookieHdr);
+                                  } else if (streamUrl.contains("sunnxt.com")) {
+                                      rb.header("User-Agent", SUNNXT_UA);
+                                      rb.header("Referer", refHdr.isEmpty() ? "https://www.sunnxt.com/" : refHdr);
+                                      rb.header("Origin", origHdr.isEmpty() ? "https://www.sunnxt.com" : origHdr);
+                                  } else {
+                                      rb.header("User-Agent", cleanUa);
+                                      if (!cookieHdr.isEmpty()) rb.header("Cookie", cookieHdr);
+                                      if (!refHdr.isEmpty()) rb.header("Referer", refHdr);
+                                      if (!origHdr.isEmpty()) rb.header("Origin", origHdr);
+                                  }
+                                  for (Map.Entry<String, String> e : extraCopy.entrySet()) {
+                                      rb.header(e.getKey(), e.getValue());
+                                  }
+                                  return chain.proceed(rb.build());
+                              })
+                              .build();
+                      dsFactory = new OkHttpDataSource.Factory(scopedClient);
                   }
 
-                  DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(dsFactory);
+                  DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(this)
+                          .setDataSourceFactory(dsFactory);
                   DefaultDrmSessionManager drmManager = buildClearKeyDrmManager(rs, dsFactory);
                   if (drmManager != null) {
                       msFactory.setDrmSessionManagerProvider(unused -> drmManager);
                   }
 
-                  DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                          .setBufferDurationsMs(2000, 12000, 300, 1000)
-                          .setPrioritizeTimeOverSizeThresholds(true)
-                          .build();
-
-                  DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
-                          .setEnableDecoderFallback(true);
-
-                  exoPlayer = new ExoPlayer.Builder(this, renderersFactory)
-                          .setLoadControl(loadControl)
-                          .setMediaSourceFactory(msFactory)
-                          .build();
-
-                  MediaItem.Builder itemBuilder = new MediaItem.Builder()
-                          .setUri(rs.url)
-                          .setLiveConfiguration(
-                                  new MediaItem.LiveConfiguration.Builder()
-                                          .setTargetOffsetMs(4000L)
-                                          .setMaxPlaybackSpeed(1.04f)
-                                          .build());
+                  MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(rs.url);
                   if (!TextUtils.isEmpty(rs.mimeType)) itemBuilder.setMimeType(rs.mimeType);
 
-                  playerView.setPlayer(exoPlayer);
                   applyResizeMode(currentResizeMode);
                   notifyWebLiveState("buffering", id, num, "", "", "", 0);
 
+                  final String host = extractHost(rs.url);
                   watchdogRunnable = () -> {
                       if (seq != liveSessionSeq || !nativeLiveActive || firstFrameRendered) return;
                       String modeTag = (rs.useDefaultHttp ? "def" : "ok") + "/" + (rs.multiSession ? "ms1" : "ms0");
-                      String detail = host + " | src:" + rs.source + "(" + modeTag + ") | ck:" + ckDiag(rs.clearKeys)
-                              + " | cookieLen:" + (rs.cookie == null ? 0 : rs.cookie.length()) + " | TIMEOUT 5s";
+                      String detail = "TIMEOUT 5s | " + host + " | src:" + rs.source + "(" + modeTag + ") | ck:" + ckDiag(rs.clearKeys)
+                              + " | cookieLen:" + cookieHdr.length();
                       handleCandidateFailure(seq, id, num, rs, "TIMEOUT",
                               "Stream did not start within 5 seconds.", detail, 0, false);
                   };
                   mainHandler.postDelayed(watchdogRunnable, 5000);
 
-                  exoPlayer.addListener(new Player.Listener() {
-                      @Override
-                      public void onRenderedFirstFrame() {
-                          if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          firstFrameRendered = true;
-                          if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
-                          cancelLiveTimers();
-                          notifyWebLiveState("playing", id, num, "", "", "", 0);
-                      }
-
-                      @Override
-                      public void onPlaybackStateChanged(int state) {
-                          if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          if (state == Player.STATE_BUFFERING) {
-                              notifyWebLiveState("buffering", id, num, "", "", "", 0);
-                          } else if (state == Player.STATE_READY) {
-                              if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
-                              if (firstFrameRendered) {
-                                  cancelLiveTimers();
-                                  notifyWebLiveState("playing", id, num, "", "", "", 0);
-                              } else {
-                                  if (readyFallbackRunnable != null) mainHandler.removeCallbacks(readyFallbackRunnable);
-                                  readyFallbackRunnable = () -> {
-                                      if (seq == liveSessionSeq && nativeLiveActive && !firstFrameRendered
-                                              && exoPlayer != null && exoPlayer.getPlaybackState() == Player.STATE_READY) {
-                                          firstFrameRendered = true;
-                                          cancelLiveTimers();
-                                          notifyWebLiveState("playing", id, num, "", "", "", 0);
-                                      }
-                                  };
-                                  mainHandler.postDelayed(readyFallbackRunnable, 1200);
-                              }
-                          }
-                      }
-
-                      @Override
-                      public void onTracksChanged(Tracks tracks) {
-                          if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          sendTracksToWeb(tracks);
-                      }
-
-                      @Override
-                      public void onPlayerError(PlaybackException error) {
-                          if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          cancelLiveTimers();
-                          int httpCode = extractHttpCode(error);
-                          String badge = httpCode >= 400 ? ("HTTP " + httpCode) : shortErrorBadge(error);
-                          String msg = friendlyErrorMessage(httpCode, error);
-                          String causeStr = extractCauseSummary(error);
-                          String modeTag = (rs.useDefaultHttp ? "def" : "ok") + "/" + (rs.multiSession ? "ms1" : "ms0");
-                          long playedMs = readyAtMs > 0L ? (System.currentTimeMillis() - readyAtMs) : 0L;
-                          String detail = host
-                                  + " | src:" + rs.source + "(" + modeTag + ")"
-                                  + " | ck:" + ckDiag(rs.clearKeys)
-                                  + " | cookieLen:" + (rs.cookie == null ? 0 : rs.cookie.length())
-                                  + (playedMs > 0L ? (" | played:" + playedMs + "ms") : "")
-                                  + " | " + (error != null ? error.getErrorCodeName() : "ERR")
-                                  + (!causeStr.isEmpty() ? (" | cause:" + causeStr) : "");
-                          boolean fatalUrl = (httpCode == 404 || httpCode == 410);
-                          handleCandidateFailure(seq, id, num, rs, badge, msg, detail, httpCode, fatalUrl);
-                      }
-                  });
-
-                  exoPlayer.setMediaItem(itemBuilder.build());
+                  exoPlayer.setMediaSource(msFactory.createMediaSource(itemBuilder.build()));
                   exoPlayer.setPlayWhenReady(true);
                   exoPlayer.prepare();
               }
@@ -1500,16 +1649,20 @@ jobs:
                   String modeTag = (failed.useDefaultHttp ? "def" : "ok") + "/" + (failed.multiSession ? "ms1" : "ms0");
                   attemptTrail.add(failed.source + "(" + modeTag + "):" + badge);
 
-                  if (!fatalUrl && (!failed.clearKeys.isEmpty() || !TextUtils.isEmpty(failed.cookie))) {
-                      ResolvedStream alt = failed.copyWith(!failed.useDefaultHttp, !failed.multiSession, failed.source);
-                      if (!triedVariantKeys.contains(alt.variantKey())) {
-                          activeCandidates.add(activeCandidateIdx + 1, alt);
-                      }
-                  }
-
+                  // Prefer trying a DIFFERENT API/URL candidate first before flipping flags on the same failed URL
                   if (activeCandidateIdx + 1 < activeCandidates.size()) {
                       playCandidate(seq, activeCandidateIdx + 1, id, num);
                       return;
+                  }
+                  if (!fatalUrl && (!failed.clearKeys.isEmpty() || !TextUtils.isEmpty(failed.cookie))) {
+                      boolean nextDefault = (httpCode == 0 && !failed.useDefaultHttp);
+                      boolean nextMulti = !failed.multiSession;
+                      ResolvedStream alt = failed.copyWith(nextDefault, nextMulti, failed.source);
+                      if (!triedVariantKeys.contains(alt.variantKey())) {
+                          activeCandidates.add(alt);
+                          playCandidate(seq, activeCandidateIdx + 1, id, num);
+                          return;
+                      }
                   }
                   if (!resolverDone) {
                       waitingForMoreCandidates = true;
@@ -1519,11 +1672,12 @@ jobs:
               }
 
               private void emitFinalError(String id, int num) {
-                  if (!TextUtils.isEmpty(id)) resolveCache.remove(id);
-                  releaseExoPlayer();
+                  String cacheKey = buildCacheKey(id, currentLiveName);
+                  if (!cacheKey.isEmpty()) resolveCache.remove(cacheKey);
+                  stopExoSoft();
                   String trail = TextUtils.join(" > ", attemptTrail);
                   String fullDetail = lastErrDetail + (trail.isEmpty() ? "" : (" | tried:" + trail));
-                  if (fullDetail.length() > 360) fullDetail = fullDetail.substring(0, 360);
+                  if (fullDetail.length() > 400) fullDetail = fullDetail.substring(0, 400);
                   notifyWebLiveState("error", id, num,
                           lastErrBadge.isEmpty() ? "PLAY ERR" : lastErrBadge,
                           lastErrMsg.isEmpty() ? "Unable to play this channel right now." : lastErrMsg,
