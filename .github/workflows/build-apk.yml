@@ -23,9 +23,8 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           mkdir -p "$SDK_DIR/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$SDK_DIR/licenses/android-sdk-license"
-          mkdir -p app/src/main/java/com/ystream/app app/src/main/res/drawable
+          mkdir -p app/src/main/java/com/ystream/app app/src/main/res/drawable app/src/main/res/layout
 
-          # Deterministic permanent signing keystore so future APK updates install cleanly
           keytool -genkeypair -v \
             -keystore app/ystream-permanent.jks \
             -storepass ystream2026key \
@@ -78,8 +77,8 @@ jobs:
                   applicationId "com.ystream.app"
                   minSdk 23
                   targetSdk 34
-                  versionCode 8
-                  versionName "8.0-TV"
+                  versionCode 9
+                  versionName "9.0-TV-EXO"
               }
               signingConfigs {
                   permanent {
@@ -102,6 +101,14 @@ jobs:
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
+          }
+          dependencies {
+              implementation "androidx.media3:media3-exoplayer:1.4.1"
+              implementation "androidx.media3:media3-exoplayer-dash:1.4.1"
+              implementation "androidx.media3:media3-exoplayer-hls:1.4.1"
+              implementation "androidx.media3:media3-ui:1.4.1"
+              implementation "androidx.media3:media3-datasource-okhttp:1.4.1"
+              implementation "com.squareup.okhttp3:okhttp:4.12.0"
           }
           EOF
 
@@ -229,6 +236,8 @@ jobs:
           import android.content.pm.ActivityInfo;
           import android.graphics.Bitmap;
           import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.media.AudioManager;
           import android.net.ConnectivityManager;
           import android.net.Network;
@@ -238,6 +247,9 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.text.TextUtils;
+          import android.util.Base64;
+          import android.view.Gravity;
           import android.view.KeyEvent;
           import android.view.View;
           import android.view.ViewGroup;
@@ -251,26 +263,88 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
           import android.widget.Toast;
+
+          import androidx.media3.common.C;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.util.Util;
+          import androidx.media3.datasource.DataSource;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.datasource.okhttp.OkHttpDataSource;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.ui.PlayerView;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Map;
           import java.util.UUID;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.TimeUnit;
+
+          import okhttp3.OkHttpClient;
+          import okhttp3.Request;
+          import okhttp3.Response;
 
           public class MainActivity extends Activity {
               public static volatile boolean isForeground = false;
               private static final String BASE_URL = "https://ystream.pages.dev";
+              private static final String WORKER_URL = "https://ystream.hiddencreator-account.workers.dev";
+              private static final String PLUSTV_API = "https://api.npoint.io/3564a6de494bfc2d5d00";
+              private static final String[] JIO_APIS = {
+                  "https://plustvapi.streamxyess.workers.dev/?id=",
+                  "https://geolive.streamxlive.workers.dev/?id="
+              };
+              private static final String JIO_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36";
+              private static final String SUNNXT_UA = "Mozilla/5.0 (Linux; Android 13; SunNXT) AppleWebKit/537.36";
               private static final String PREFS_NAME = "ystream_tv_prefs";
               private static final String KEY_DEVICE_ID = "device_id";
 
               private WebView webView;
               private FrameLayout rootLayout;
+              private FrameLayout nativeLiveLayer;
+              private PlayerView playerView;
+              private ExoPlayer exoPlayer;
+              private LinearLayout osdBadge;
+              private TextView osdNumView;
+              private TextView osdNameView;
+              private ProgressBar nativeLoader;
+              private TextView nativeStatusView;
+
               private View customView;
               private WebChromeClient.CustomViewCallback customViewCallback;
               private WebChromeClient chromeClient;
               private ConnectivityManager connectivityManager;
               private ConnectivityManager.NetworkCallback networkCallback;
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private final ExecutorService ioPool = Executors.newCachedThreadPool();
+              private final OkHttpClient httpClient = new OkHttpClient.Builder()
+                      .connectTimeout(8, TimeUnit.SECONDS)
+                      .readTimeout(12, TimeUnit.SECONDS)
+                      .followRedirects(true)
+                      .followSslRedirects(true)
+                      .build();
+
               private boolean pageLoadedSuccessfully = false;
               private long lastFallbackBackTime = 0L;
               private String persistentDeviceId = "";
+              private volatile int liveSessionSeq = 0;
+              private boolean nativeLiveActive = false;
+              private String currentLiveId = "";
+              private int currentLiveNum = 0;
+              private String currentLiveName = "";
 
               private String getOrCreateDeviceId() {
                   SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -296,6 +370,26 @@ jobs:
                   return BASE_URL + "/?device_id=" + persistentDeviceId;
               }
 
+              private void notifyWebLiveState(String state, String id, int num, String badge, String msg) {
+                  if (webView == null) return;
+                  try {
+                      JSONObject obj = new JSONObject();
+                      obj.put("state", state);
+                      obj.put("id", id == null ? "" : id);
+                      obj.put("num", num);
+                      obj.put("badge", badge == null ? "" : badge);
+                      obj.put("msg", msg == null ? "" : msg);
+                      String quoted = JSONObject.quote(obj.toString());
+                      mainHandler.post(() -> {
+                          if (webView != null) {
+                              webView.evaluateJavascript(
+                                      "if (typeof window.__ystreamNativeLiveState === 'function') window.__ystreamNativeLiveState(" + quoted + ");",
+                                      null);
+                          }
+                      });
+                  } catch (Exception ignored) {}
+              }
+
               public class YStreamNativeBridge {
                   @JavascriptInterface
                   public String getDeviceId() {
@@ -306,6 +400,411 @@ jobs:
                   public String getDeviceModel() {
                       return getHardwareDeviceModel();
                   }
+
+                  @JavascriptInterface
+                  public void playLiveChannel(String jsonPayload) {
+                      mainHandler.post(() -> startNativeLiveChannel(jsonPayload));
+                  }
+
+                  @JavascriptInterface
+                  public void stopLiveChannel() {
+                      mainHandler.post(() -> stopNativeLiveChannel(true));
+                  }
+              }
+
+              private void buildNativeLiveLayer() {
+                  nativeLiveLayer = new FrameLayout(this);
+                  nativeLiveLayer.setBackgroundColor(Color.BLACK);
+                  nativeLiveLayer.setVisibility(View.GONE);
+
+                  playerView = new PlayerView(this);
+                  playerView.setUseController(false);
+                  playerView.setKeepScreenOn(true);
+                  nativeLiveLayer.addView(playerView, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  osdBadge = new LinearLayout(this);
+                  osdBadge.setOrientation(LinearLayout.HORIZONTAL);
+                  osdBadge.setGravity(Gravity.CENTER_VERTICAL);
+                  osdBadge.setPadding(34, 18, 38, 18);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xE60E1119);
+                  bg.setCornerRadius(28f);
+                  bg.setStroke(2, 0x38FFFFFF);
+                  osdBadge.setBackground(bg);
+
+                  osdNumView = new TextView(this);
+                  osdNumView.setTextColor(Color.WHITE);
+                  osdNumView.setTextSize(28f);
+                  osdNumView.setTypeface(Typeface.DEFAULT_BOLD);
+                  osdNumView.setPadding(0, 0, 24, 0);
+
+                  osdNameView = new TextView(this);
+                  osdNameView.setTextColor(Color.WHITE);
+                  osdNameView.setTextSize(18f);
+                  osdNameView.setTypeface(Typeface.DEFAULT_BOLD);
+                  osdNameView.setSingleLine(true);
+                  osdNameView.setEllipsize(TextUtils.TruncateAt.END);
+
+                  osdBadge.addView(osdNumView);
+                  osdBadge.addView(osdNameView);
+
+                  FrameLayout.LayoutParams osdLp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP | Gravity.END);
+                  osdLp.setMargins(36, 36, 36, 36);
+                  nativeLiveLayer.addView(osdBadge, osdLp);
+
+                  nativeLoader = new ProgressBar(this);
+                  nativeLoader.setIndeterminate(true);
+                  FrameLayout.LayoutParams loaderLp = new FrameLayout.LayoutParams(108, 108, Gravity.CENTER);
+                  nativeLiveLayer.addView(nativeLoader, loaderLp);
+
+                  nativeStatusView = new TextView(this);
+                  nativeStatusView.setTextColor(0xFFFCA5A5);
+                  nativeStatusView.setTextSize(16f);
+                  nativeStatusView.setGravity(Gravity.CENTER);
+                  nativeStatusView.setBackgroundColor(0xCC090C13);
+                  nativeStatusView.setPadding(48, 24, 48, 24);
+                  nativeStatusView.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  stLp.setMargins(36, 36, 36, 64);
+                  nativeLiveLayer.addView(nativeStatusView, stLp);
+
+                  rootLayout.addView(nativeLiveLayer, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT));
+              }
+
+              private void releaseExoPlayer() {
+                  if (exoPlayer != null) {
+                      try {
+                          exoPlayer.stop();
+                          exoPlayer.release();
+                      } catch (Exception ignored) {}
+                      exoPlayer = null;
+                  }
+                  if (playerView != null) {
+                      playerView.setPlayer(null);
+                  }
+              }
+
+              private void stopNativeLiveChannel(boolean returnToWeb) {
+                  liveSessionSeq++;
+                  nativeLiveActive = false;
+                  releaseExoPlayer();
+                  if (nativeLiveLayer != null) {
+                      nativeLiveLayer.setVisibility(View.GONE);
+                  }
+                  if (returnToWeb && webView != null) {
+                      webView.setVisibility(View.VISIBLE);
+                      webView.requestFocus();
+                  }
+              }
+
+              private void startNativeLiveChannel(String jsonPayload) {
+                  String id = "";
+                  int num = 0;
+                  String name = "Live TV";
+                  try {
+                      JSONObject obj = new JSONObject(jsonPayload == null ? "{}" : jsonPayload);
+                      id = obj.optString("id", "");
+                      num = obj.optInt("num", 0);
+                      name = obj.optString("name", "Live TV");
+                  } catch (Exception ignored) {}
+
+                  final int seq = ++liveSessionSeq;
+                  currentLiveId = id;
+                  currentLiveNum = num;
+                  currentLiveName = name;
+                  nativeLiveActive = true;
+
+                  if (webView != null) webView.setVisibility(View.GONE);
+                  if (nativeLiveLayer != null) nativeLiveLayer.setVisibility(View.VISIBLE);
+                  if (osdNumView != null) osdNumView.setText(String.format("%02d", Math.max(0, num)));
+                  if (osdNameView != null) osdNameView.setText(name);
+                  if (nativeLoader != null) nativeLoader.setVisibility(View.VISIBLE);
+                  if (nativeStatusView != null) nativeStatusView.setVisibility(View.GONE);
+
+                  notifyWebLiveState("buffering", id, num, "", "");
+
+                  final String targetId = id;
+                  final int targetNum = num;
+                  final String targetName = name;
+
+                  ioPool.execute(() -> {
+                      ResolvedStream resolved = resolveLiveStream(targetId, targetNum, targetName);
+                      if (seq != liveSessionSeq || !nativeLiveActive) return;
+                      if (resolved == null || TextUtils.isEmpty(resolved.url)) {
+                          mainHandler.post(() -> {
+                              if (seq != liveSessionSeq) return;
+                              if (nativeLoader != null) nativeLoader.setVisibility(View.GONE);
+                              if (nativeStatusView != null) {
+                                  nativeStatusView.setText("Unable to resolve stream for " + targetName);
+                                  nativeStatusView.setVisibility(View.VISIBLE);
+                              }
+                              notifyWebLiveState("error", targetId, targetNum, "RESOLVE", "Unable to resolve channel stream.");
+                          });
+                          return;
+                      }
+                      mainHandler.post(() -> attachAndPlayStream(seq, targetId, targetNum, resolved));
+                  });
+              }
+
+              private static class ResolvedStream {
+                  String url = "";
+                  String cookie = "";
+                  String userAgent = JIO_UA;
+                  String referer = "";
+                  String origin = "";
+                  Map<String, String> clearKeys = new HashMap<>();
+              }
+
+              private String cleanCookie(String v) {
+                  if (v == null) return "";
+                  String s = v.trim();
+                  if (s.isEmpty() || "null".equalsIgnoreCase(s)) return "";
+                  if (s.toLowerCase().startsWith("cookie:")) s = s.substring(7).trim();
+                  return s;
+              }
+
+              private String extractJsonObject(String raw) {
+                  if (raw == null) return null;
+                  String txt = raw.replace("\uFEFF", "").trim();
+                  int pos = 0;
+                  while (pos < txt.length()) {
+                      int start = txt.indexOf('{', pos);
+                      if (start == -1) break;
+                      int depth = 0;
+                      boolean inStr = false, esc = false;
+                      int end = -1;
+                      for (int i = start; i < txt.length(); i++) {
+                          char ch = txt.charAt(i);
+                          if (inStr) {
+                              if (esc) esc = false;
+                              else if (ch == '\\') esc = true;
+                              else if (ch == '"') inStr = false;
+                          } else {
+                              if (ch == '"') inStr = true;
+                              else if (ch == '{') depth++;
+                              else if (ch == '}') {
+                                  depth--;
+                                  if (depth == 0) { end = i; break; }
+                              }
+                          }
+                      }
+                      if (end == -1) break;
+                      String cand = txt.substring(start, end + 1);
+                      try {
+                          JSONObject parsed = new JSONObject(cand);
+                          JSONObject obj = (parsed.has("data") && parsed.optJSONObject("data") != null
+                                  && !parsed.has("mpd_url") && !parsed.has("ready_to_use_link"))
+                                  ? parsed.optJSONObject("data")
+                                  : parsed;
+                          if (obj != null && (obj.has("mpd_url") || obj.has("ready_to_use_link") || obj.has("url"))) {
+                              return obj.toString();
+                          }
+                      } catch (Exception ignored) {}
+                      pos = end + 1;
+                  }
+                  return null;
+              }
+
+              private String httpGetText(String url, String ua, String referer, String origin) {
+                  try {
+                      Request.Builder b = new Request.Builder().url(url).get();
+                      if (!TextUtils.isEmpty(ua)) b.header("User-Agent", ua);
+                      if (!TextUtils.isEmpty(referer)) b.header("Referer", referer);
+                      if (!TextUtils.isEmpty(origin)) b.header("Origin", origin);
+                      try (Response res = httpClient.newCall(b.build()).execute()) {
+                          if (!res.isSuccessful() || res.body() == null) return null;
+                          return res.body().string();
+                      }
+                  } catch (Exception ignored) {
+                      return null;
+                  }
+              }
+
+              private void parseClearKeysInto(JSONObject obj, Map<String, String> out) {
+                  if (obj == null) return;
+                  JSONArray arr = obj.optJSONArray("clear_keys");
+                  if (arr != null) {
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject item = arr.optJSONObject(i);
+                          if (item != null) {
+                              String kid = item.optString("kid", item.optString("key_id", "")).trim();
+                              String k = item.optString("key", item.optString("k", "")).trim();
+                              if (!kid.isEmpty() && !k.isEmpty()) out.put(kid, k);
+                          }
+                      }
+                  }
+                  JSONObject ckObj = obj.optJSONObject("clear_keys");
+                  if (ckObj != null) {
+                      Iterator<String> it = ckObj.keys();
+                      while (it.hasNext()) {
+                          String kid = it.next();
+                          String val = ckObj.optString(kid, "").trim();
+                          if (!kid.isEmpty() && !val.isEmpty()) out.put(kid, val);
+                      }
+                  }
+              }
+
+              private ResolvedStream resolveLiveStream(String id, int num, String name) {
+                  try {
+                      String listJson = httpGetText(PLUSTV_API + "?v=" + System.currentTimeMillis(), "PlusTV/1.0", "", "");
+                      if (listJson != null) {
+                          JSONArray channels = listJson.trim().startsWith("[")
+                                  ? new JSONArray(listJson)
+                                  : new JSONObject(listJson).optJSONArray("channels");
+                          if (channels != null) {
+                              JSONObject match = null;
+                              for (int i = 0; i < channels.length(); i++) {
+                                  JSONObject c = channels.optJSONObject(i);
+                                  if (c == null) continue;
+                                  String cid = String.valueOf(c.opt("id"));
+                                  int cnum = c.optInt("num", -1);
+                                  if ((!TextUtils.isEmpty(id) && id.equals(cid)) || (num > 0 && cnum == num)) {
+                                      match = c;
+                                      break;
+                                  }
+                              }
+                              if (match != null) {
+                                  String rawUrl = match.optString("url", match.optString("channel_url", "")).trim();
+                                  if (rawUrl.contains("sunnxt.com")) {
+                                      ResolvedStream rs = new ResolvedStream();
+                                      int pipe = rawUrl.indexOf('|');
+                                      rs.url = pipe >= 0 ? rawUrl.substring(0, pipe).trim() : rawUrl;
+                                      rs.userAgent = SUNNXT_UA;
+                                      rs.referer = "https://www.sunnxt.com/";
+                                      rs.origin = "https://www.sunnxt.com";
+                                      parseClearKeysInto(match, rs.clearKeys);
+                                      return rs;
+                                  }
+                                  if (rawUrl.startsWith("http") && !rawUrl.contains("jio")) {
+                                      ResolvedStream rs = new ResolvedStream();
+                                      int pipe = rawUrl.indexOf('|');
+                                      rs.url = pipe >= 0 ? rawUrl.substring(0, pipe).trim() : rawUrl;
+                                      rs.userAgent = JIO_UA;
+                                      parseClearKeysInto(match, rs.clearKeys);
+                                      return rs;
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+
+                  if (!TextUtils.isEmpty(id)) {
+                      for (String apiBase : JIO_APIS) {
+                          String raw = httpGetText(apiBase + id, JIO_UA, "", "");
+                          String jsonStr = extractJsonObject(raw);
+                          if (jsonStr != null) {
+                              try {
+                                  JSONObject obj = new JSONObject(jsonStr);
+                                  String rawUrl = obj.optString("mpd_url", obj.optString("ready_to_use_link", obj.optString("url", ""))).trim();
+                                  if (!rawUrl.isEmpty()) {
+                                      ResolvedStream rs = new ResolvedStream();
+                                      int pipe = rawUrl.indexOf('|');
+                                      rs.url = pipe >= 0 ? rawUrl.substring(0, pipe).trim() : rawUrl;
+                                      rs.cookie = cleanCookie(obj.optString("cookie", ""));
+                                      rs.userAgent = JIO_UA;
+                                      parseClearKeysInto(obj, rs.clearKeys);
+                                      return rs;
+                                  }
+                              } catch (Exception ignored) {}
+                          }
+                      }
+                  }
+                  return null;
+              }
+
+              private void attachAndPlayStream(int seq, String id, int num, ResolvedStream resolved) {
+                  if (seq != liveSessionSeq || !nativeLiveActive) return;
+                  releaseExoPlayer();
+
+                  Map<String, String> headers = new HashMap<>();
+                  headers.put("User-Agent", resolved.userAgent);
+                  if (!TextUtils.isEmpty(resolved.cookie)) headers.put("Cookie", resolved.cookie);
+                  if (!TextUtils.isEmpty(resolved.referer)) headers.put("Referer", resolved.referer);
+                  if (!TextUtils.isEmpty(resolved.origin)) headers.put("Origin", resolved.origin);
+
+                  OkHttpDataSource.Factory okFactory = new OkHttpDataSource.Factory(httpClient)
+                          .setDefaultRequestProperties(headers);
+
+                  exoPlayer = new ExoPlayer.Builder(this)
+                          .setMediaSourceFactory(new DefaultMediaSourceFactory(okFactory))
+                          .build();
+
+                  MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(resolved.url);
+                  if (!resolved.clearKeys.isEmpty()) {
+                      try {
+                          JSONArray keysArr = new JSONArray();
+                          for (Map.Entry<String, String> e : resolved.clearKeys.entrySet()) {
+                              String kIdB64 = Base64.encodeToString(hexToBytes(e.getKey()), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                              String kValB64 = Base64.encodeToString(hexToBytes(e.getValue()), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                              JSONObject ko = new JSONObject();
+                              ko.put("kty", "oct");
+                              ko.put("k", kValB64);
+                              ko.put("kid", kIdB64);
+                              keysArr.put(ko);
+                          }
+                          JSONObject jwk = new JSONObject();
+                          jwk.put("keys", keysArr);
+                          String licenseDataUrl = "data:application/json;base64,"
+                                  + Base64.encodeToString(jwk.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                          MediaItem.DrmConfiguration drmCfg = new MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
+                                  .setLicenseUri(licenseDataUrl)
+                                  .build();
+                          itemBuilder.setDrmConfiguration(drmCfg);
+                      } catch (Exception ignored) {}
+                  }
+
+                  playerView.setPlayer(exoPlayer);
+                  exoPlayer.addListener(new Player.Listener() {
+                      @Override
+                      public void onPlaybackStateChanged(int state) {
+                          if (seq != liveSessionSeq) return;
+                          if (state == Player.STATE_BUFFERING) {
+                              if (nativeLoader != null) nativeLoader.setVisibility(View.VISIBLE);
+                              notifyWebLiveState("buffering", id, num, "", "");
+                          } else if (state == Player.STATE_READY) {
+                              if (nativeLoader != null) nativeLoader.setVisibility(View.GONE);
+                              if (nativeStatusView != null) nativeStatusView.setVisibility(View.GONE);
+                              notifyWebLiveState("playing", id, num, "", "");
+                          }
+                      }
+
+                      @Override
+                      public void onPlayerError(PlaybackException error) {
+                          if (seq != liveSessionSeq) return;
+                          if (nativeLoader != null) nativeLoader.setVisibility(View.GONE);
+                          String errTxt = error != null ? error.getErrorCodeName() : "PLAY_ERR";
+                          if (nativeStatusView != null) {
+                              nativeStatusView.setText("Playback error: " + errTxt);
+                              nativeStatusView.setVisibility(View.VISIBLE);
+                          }
+                          notifyWebLiveState("error", id, num, errTxt, error != null ? error.getMessage() : "ExoPlayer error");
+                      }
+                  });
+
+                  exoPlayer.setMediaItem(itemBuilder.build());
+                  exoPlayer.setPlayWhenReady(true);
+                  exoPlayer.prepare();
+              }
+
+              private byte[] hexToBytes(String hex) {
+                  String clean = hex == null ? "" : hex.replace("-", "").trim();
+                  int len = clean.length();
+                  byte[] data = new byte[len / 2];
+                  for (int i = 0; i < len; i += 2) {
+                      data[i / 2] = (byte) ((Character.digit(clean.charAt(i), 16) << 4)
+                              + Character.digit(clean.charAt(i + 1), 16));
+                  }
+                  return data;
               }
 
               private void enableImmersive() {
@@ -446,6 +945,7 @@ jobs:
                   rootLayout.addView(webView, new FrameLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT,
                           ViewGroup.LayoutParams.MATCH_PARENT));
+                  buildNativeLiveLayer();
                   setContentView(rootLayout);
                   registerNetworkWatcher();
                   webView.loadUrl(buildLaunchUrl());
@@ -456,9 +956,8 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   isForeground = true;
-                  if (webView != null) {
-                      webView.onResume();
-                  }
+                  if (webView != null) webView.onResume();
+                  if (exoPlayer != null) exoPlayer.setPlayWhenReady(true);
                   enableImmersive();
                   requestTvAudio();
                   loadAppIfNeeded();
@@ -467,15 +966,16 @@ jobs:
               @Override
               protected void onPause() {
                   isForeground = false;
-                  if (webView != null) {
-                      webView.onPause();
-                  }
+                  if (exoPlayer != null) exoPlayer.setPlayWhenReady(false);
+                  if (webView != null) webView.onPause();
                   super.onPause();
               }
 
               @Override
               protected void onDestroy() {
                   isForeground = false;
+                  releaseExoPlayer();
+                  ioPool.shutdownNow();
                   try {
                       if (connectivityManager != null && networkCallback != null) {
                           connectivityManager.unregisterNetworkCallback(networkCallback);
@@ -496,6 +996,10 @@ jobs:
               }
 
               private void handleTvBack() {
+                  if (nativeLiveActive) {
+                      stopNativeLiveChannel(true);
+                      return;
+                  }
                   if (customView != null) {
                       chromeClient.onHideCustomView();
                       return;
@@ -504,13 +1008,8 @@ jobs:
                       webView.evaluateJavascript(
                               "(function(){ return (typeof processBackAction === 'function') ? processBackAction() : 'NO_JS'; })()",
                               value -> {
-                                  if ("true".equals(value)) {
-                                      return;
-                                  }
-                                  if ("false".equals(value)) {
-                                      finish();
-                                      return;
-                                  }
+                                  if ("true".equals(value)) return;
+                                  if ("false".equals(value)) { finish(); return; }
                                   long now = System.currentTimeMillis();
                                   if (now - lastFallbackBackTime < 2200) {
                                       finish();
@@ -526,10 +1025,18 @@ jobs:
 
               @Override
               public boolean onKeyDown(int keyCode, KeyEvent event) {
-                  if (keyCode == KeyEvent.KEYCODE_BACK) {
-                      if (event.getRepeatCount() == 0) {
-                          handleTvBack();
+                  if (nativeLiveActive && event.getRepeatCount() == 0) {
+                      if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP) {
+                          if (webView != null) webView.evaluateJavascript("if (typeof zapChannel === 'function') zapChannel(1);", null);
+                          return true;
                       }
+                      if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN) {
+                          if (webView != null) webView.evaluateJavascript("if (typeof zapChannel === 'function') zapChannel(-1);", null);
+                          return true;
+                      }
+                  }
+                  if (keyCode == KeyEvent.KEYCODE_BACK) {
+                      if (event.getRepeatCount() == 0) handleTvBack();
                       return true;
                   }
                   return super.onKeyDown(keyCode, event);
