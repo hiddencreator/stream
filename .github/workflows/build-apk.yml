@@ -77,8 +77,8 @@ jobs:
                   applicationId "com.ystream.app"
                   minSdk 23
                   targetSdk 34
-                  versionCode 10
-                  versionName "10.0-HYBRID"
+                  versionCode 11
+                  versionName "11.0-FAST"
               }
               signingConfigs {
                   permanent {
@@ -304,9 +304,12 @@ jobs:
           import androidx.media3.common.TrackSelectionOverride;
           import androidx.media3.common.TrackSelectionParameters;
           import androidx.media3.common.Tracks;
+          import androidx.media3.datasource.DataSource;
+          import androidx.media3.datasource.DefaultHttpDataSource;
           import androidx.media3.datasource.HttpDataSource;
           import androidx.media3.datasource.okhttp.OkHttpDataSource;
           import androidx.media3.exoplayer.DefaultLoadControl;
+          import androidx.media3.exoplayer.DefaultRenderersFactory;
           import androidx.media3.exoplayer.ExoPlayer;
           import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
           import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
@@ -338,11 +341,16 @@ jobs:
           import java.util.Map;
           import java.util.Set;
           import java.util.UUID;
+          import java.util.concurrent.CompletionService;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorCompletionService;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
           import java.util.concurrent.Future;
           import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicBoolean;
 
+          import okhttp3.ConnectionPool;
           import okhttp3.OkHttpClient;
           import okhttp3.Request;
           import okhttp3.Response;
@@ -361,6 +369,7 @@ jobs:
               private static final String PREFS_NAME = "ystream_tv_prefs";
               private static final String KEY_DEVICE_ID = "device_id";
               private static final long NPOINT_CACHE_MS = 5L * 60L * 1000L;
+              private static final long RESOLVE_CACHE_MS = 90L * 1000L;
 
               private boolean isTv = false;
               private boolean phoneLandscapeMode = false;
@@ -379,8 +388,9 @@ jobs:
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
               private final ExecutorService ioPool = Executors.newCachedThreadPool();
               private final OkHttpClient httpClient = new OkHttpClient.Builder()
-                      .connectTimeout(8, TimeUnit.SECONDS)
-                      .readTimeout(12, TimeUnit.SECONDS)
+                      .connectionPool(new ConnectionPool(8, 2, TimeUnit.MINUTES))
+                      .connectTimeout(5, TimeUnit.SECONDS)
+                      .readTimeout(8, TimeUnit.SECONDS)
                       .retryOnConnectionFailure(true)
                       .followRedirects(true)
                       .followSslRedirects(true)
@@ -393,20 +403,37 @@ jobs:
               private volatile int liveSessionSeq = 0;
               private boolean nativeLiveActive = false;
               private boolean firstFrameRendered = false;
+              private long readyAtMs = 0L;
+              private boolean resolverDone = true;
+              private boolean waitingForMoreCandidates = false;
               private String currentLiveId = "";
               private int currentLiveNum = 0;
               private String currentLiveName = "";
               private String currentResizeMode = "fit";
-              private int selectedVideoHeight = 0;
-              private String selectedAudioTrackKey = "";
               private List<ResolvedStream> activeCandidates = new ArrayList<>();
+              private final Set<String> triedVariantKeys = new HashSet<>();
+              private final List<String> attemptTrail = new ArrayList<>();
               private int activeCandidateIdx = 0;
+              private String lastErrBadge = "";
+              private String lastErrMsg = "";
+              private String lastErrDetail = "";
+              private int lastErrHttpCode = 0;
               private Runnable watchdogRunnable = null;
               private Runnable readyFallbackRunnable = null;
 
               private JSONArray npointChannelsCache = null;
               private long npointCacheAt = 0L;
               private final Object npointLock = new Object();
+              private final ConcurrentHashMap<String, CachedResolve> resolveCache = new ConcurrentHashMap<>();
+
+              private static class CachedResolve {
+                  final long atMs;
+                  final List<ResolvedStream> items;
+                  CachedResolve(long atMs, List<ResolvedStream> items) {
+                      this.atMs = atMs;
+                      this.items = items;
+                  }
+              }
 
               private static class ResolvedStream {
                   String url = "";
@@ -417,8 +444,31 @@ jobs:
                   String origin = "";
                   String licenseUrl = "";
                   String source = "direct";
+                  boolean useDefaultHttp = false;
+                  boolean multiSession = true;
                   Map<String, String> extraHeaders = new HashMap<>();
                   Map<String, String> clearKeys = new LinkedHashMap<>();
+
+                  ResolvedStream copyWith(boolean nextDefaultHttp, boolean nextMultiSession, String nextSource) {
+                      ResolvedStream c = new ResolvedStream();
+                      c.url = this.url;
+                      c.mimeType = this.mimeType;
+                      c.cookie = this.cookie;
+                      c.userAgent = this.userAgent;
+                      c.referer = this.referer;
+                      c.origin = this.origin;
+                      c.licenseUrl = this.licenseUrl;
+                      c.source = nextSource;
+                      c.useDefaultHttp = nextDefaultHttp;
+                      c.multiSession = nextMultiSession;
+                      c.extraHeaders.putAll(this.extraHeaders);
+                      c.clearKeys.putAll(this.clearKeys);
+                      return c;
+                  }
+
+                  String variantKey() {
+                      return url + "|" + (useDefaultHttp ? "d" : "o") + "|" + (multiSession ? "m1" : "m0");
+                  }
               }
 
               private boolean detectTvDevice() {
@@ -499,19 +549,13 @@ jobs:
 
               public class YStreamNativeBridge {
                   @JavascriptInterface
-                  public String getDeviceId() {
-                      return persistentDeviceId;
-                  }
+                  public String getDeviceId() { return persistentDeviceId; }
 
                   @JavascriptInterface
-                  public String getDeviceModel() {
-                      return getHardwareDeviceModel();
-                  }
+                  public String getDeviceModel() { return getHardwareDeviceModel(); }
 
                   @JavascriptInterface
-                  public boolean isTv() {
-                      return isTv;
-                  }
+                  public boolean isTv() { return isTv; }
 
                   @JavascriptInterface
                   public void openWifiSettings() {
@@ -671,20 +715,17 @@ jobs:
                   liveSessionSeq++;
                   nativeLiveActive = false;
                   firstFrameRendered = false;
+                  readyAtMs = 0L;
+                  resolverDone = true;
+                  waitingForMoreCandidates = false;
                   activeCandidates.clear();
+                  triedVariantKeys.clear();
+                  attemptTrail.clear();
                   activeCandidateIdx = 0;
-                  selectedVideoHeight = 0;
-                  selectedAudioTrackKey = "";
                   releaseExoPlayer();
-                  if (nativeVideoHost != null) {
-                      nativeVideoHost.setVisibility(View.GONE);
-                  }
-                  if (webView != null) {
-                      webView.setBackgroundColor(Color.BLACK);
-                  }
-                  if (rootLayout != null) {
-                      rootLayout.setBackgroundColor(Color.BLACK);
-                  }
+                  if (nativeVideoHost != null) nativeVideoHost.setVisibility(View.GONE);
+                  if (webView != null) webView.setBackgroundColor(Color.BLACK);
+                  if (rootLayout != null) rootLayout.setBackgroundColor(Color.BLACK);
               }
 
               private void startNativeLiveChannel(String jsonPayload) {
@@ -706,54 +747,58 @@ jobs:
                   currentLiveName = name;
                   nativeLiveActive = true;
                   firstFrameRendered = false;
-                  selectedVideoHeight = 0;
-                  selectedAudioTrackKey = "";
+                  readyAtMs = 0L;
+                  resolverDone = false;
+                  waitingForMoreCandidates = false;
                   activeCandidates.clear();
+                  triedVariantKeys.clear();
+                  attemptTrail.clear();
                   activeCandidateIdx = 0;
+                  lastErrBadge = "";
+                  lastErrMsg = "";
+                  lastErrDetail = "";
+                  lastErrHttpCode = 0;
                   releaseExoPlayer();
 
                   if (rootLayout != null) {
                       rootLayout.setBackgroundColor(isTv || phoneLandscapeMode ? Color.BLACK : Color.parseColor("#070A10"));
                   }
-                  if (webView != null) {
-                      webView.setBackgroundColor(Color.TRANSPARENT);
-                  }
-                  if (nativeVideoHost != null) {
-                      nativeVideoHost.setVisibility(View.VISIBLE);
-                  }
+                  if (webView != null) webView.setBackgroundColor(Color.TRANSPARENT);
+                  if (nativeVideoHost != null) nativeVideoHost.setVisibility(View.VISIBLE);
 
                   notifyWebLiveState("buffering", id, num, "", "", "", 0);
+
+                  if (forceRefresh && !id.isEmpty()) {
+                      resolveCache.remove(id);
+                  } else if (!id.isEmpty()) {
+                      CachedResolve cached = resolveCache.get(id);
+                      if (cached != null && (System.currentTimeMillis() - cached.atMs) < RESOLVE_CACHE_MS && !cached.items.isEmpty()) {
+                          resolverDone = true;
+                          activeCandidates.addAll(cached.items);
+                          playCandidate(seq, 0, id, num);
+                          return;
+                      }
+                  }
 
                   final String targetId = id;
                   final int targetNum = num;
                   final String targetName = name;
                   final boolean refreshFlag = forceRefresh;
+                  ioPool.execute(() -> resolveCandidatesStreaming(seq, targetId, targetNum, targetName, refreshFlag));
+              }
 
-                  ioPool.execute(() -> {
-                      List<ResolvedStream> cands = resolveCandidates(targetId, targetNum, targetName, refreshFlag);
-                      mainHandler.post(() -> {
-                          if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          if (cands.isEmpty()) {
-                              notifyWebLiveState(
-                                      "error",
-                                      targetId,
-                                      targetNum,
-                                      "NO STREAM",
-                                      "Could not fetch a playable stream link for this channel.",
-                                      "id:" + targetId + " | npoint+jio empty",
-                                      0);
-                              return;
-                          }
-                          activeCandidates = cands;
-                          activeCandidateIdx = 0;
-                          playCandidate(seq, 0, targetId, targetNum);
-                      });
-                  });
+              private String sanitizeHeaderValue(String v) {
+                  if (v == null) return "";
+                  StringBuilder sb = new StringBuilder(v.length());
+                  for (int i = 0; i < v.length(); i++) {
+                      char c = v.charAt(i);
+                      if (c >= 0x20 && c <= 0x7e) sb.append(c);
+                  }
+                  return sb.toString().trim();
               }
 
               private String cleanCookie(String v) {
-                  if (v == null) return "";
-                  String s = v.trim();
+                  String s = sanitizeHeaderValue(v);
                   if (s.isEmpty() || "null".equalsIgnoreCase(s)) return "";
                   if (s.toLowerCase(Locale.US).startsWith("cookie:")) s = s.substring(7).trim();
                   return s;
@@ -812,6 +857,18 @@ jobs:
                   return b64;
               }
 
+              private String ckDiag(Map<String, String> ck) {
+                  if (ck == null || ck.isEmpty()) return "0";
+                  Map.Entry<String, String> first = ck.entrySet().iterator().next();
+                  try {
+                      int kidLen = Base64.decode(keyToBase64Url(first.getKey()), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP).length;
+                      int keyLen = Base64.decode(keyToBase64Url(first.getValue()), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP).length;
+                      return ck.size() + "(" + kidLen + ":" + keyLen + "B)";
+                  } catch (Exception ignored) {
+                      return ck.size() + "(bad)";
+                  }
+              }
+
               private void addClearKeyPair(String kid, String keyVal, Map<String, String> out) {
                   if (kid == null || keyVal == null) return;
                   String k1 = kid.trim();
@@ -829,10 +886,7 @@ jobs:
                       return;
                   }
                   if (s.startsWith("{")) {
-                      try {
-                          parseClearKeysFromObject(new JSONObject(s), rs);
-                          return;
-                      } catch (Exception ignored) {}
+                      try { parseClearKeysFromObject(new JSONObject(s), rs); return; } catch (Exception ignored) {}
                   }
                   for (String part : s.split("[,;]")) {
                       String p = part.trim();
@@ -845,7 +899,6 @@ jobs:
 
               private void parseClearKeysFromObject(JSONObject obj, ResolvedStream rs) {
                   if (obj == null) return;
-
                   String[] arrFields = {"clear_keys", "clearKeys", "clearkey", "clearkeys", "drm_keys", "keys"};
                   for (String f : arrFields) {
                       if (!obj.has(f)) continue;
@@ -874,9 +927,7 @@ jobs:
                   }
 
                   JSONObject drmObj = obj.optJSONObject("drm");
-                  if (drmObj != null) {
-                      parseClearKeysFromObject(drmObj, rs);
-                  }
+                  if (drmObj != null) parseClearKeysFromObject(drmObj, rs);
 
                   String singleKid = obj.optString("keyId", obj.optString("key_id", obj.optString("kid", ""))).trim();
                   String singleKey = obj.optString("key", obj.optString("drm_key", obj.optString("drmKey", ""))).trim();
@@ -889,9 +940,7 @@ jobs:
                   String[] licFields = {"drmLicense", "drm_license", "license", "license_url", "licenseUrl", "drm_license_url"};
                   for (String lf : licFields) {
                       String v = obj.optString(lf, "").trim();
-                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) {
-                          parseClearKeyString(v, rs);
-                      }
+                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) parseClearKeyString(v, rs);
                   }
               }
 
@@ -899,10 +948,10 @@ jobs:
                   if (hdrObj == null) return;
                   Iterator<String> it = hdrObj.keys();
                   while (it.hasNext()) {
-                      String k = it.next();
-                      String v = hdrObj.optString(k, "").trim();
-                      if (v.isEmpty() || "null".equalsIgnoreCase(v)) continue;
-                      String kl = k.trim().toLowerCase(Locale.US);
+                      String k = sanitizeHeaderValue(it.next());
+                      String v = sanitizeHeaderValue(hdrObj.optString(k, ""));
+                      if (k.isEmpty() || v.isEmpty() || "null".equalsIgnoreCase(v)) continue;
+                      String kl = k.toLowerCase(Locale.US);
                       if ("cookie".equals(kl) || "cookies".equals(kl)) {
                           if (TextUtils.isEmpty(rs.cookie)) rs.cookie = cleanCookie(v);
                       } else if ("user-agent".equals(kl) || "useragent".equals(kl) || "ua".equals(kl)) {
@@ -912,7 +961,7 @@ jobs:
                       } else if ("origin".equals(kl)) {
                           rs.origin = v;
                       } else {
-                          rs.extraHeaders.put(k.trim(), v);
+                          rs.extraHeaders.put(k, v);
                       }
                   }
               }
@@ -921,7 +970,7 @@ jobs:
                   if (rawUrl == null) return;
                   String s = rawUrl.trim();
                   int pipe = s.indexOf('|');
-                  String cleanUrl = pipe >= 0 ? s.substring(0, pipe).trim() : s;
+                  String cleanUrl = sanitizeHeaderValue(pipe >= 0 ? s.substring(0, pipe) : s);
                   if (cleanUrl.endsWith("?")) cleanUrl = cleanUrl.substring(0, cleanUrl.length() - 1);
                   rs.url = cleanUrl;
 
@@ -931,7 +980,7 @@ jobs:
                           int eq = part.indexOf('=');
                           if (eq <= 0) continue;
                           String k = part.substring(0, eq).trim().toLowerCase(Locale.US);
-                          String v = urlDecodeSafe(part.substring(eq + 1).trim());
+                          String v = sanitizeHeaderValue(urlDecodeSafe(part.substring(eq + 1)));
                           if (v.isEmpty()) continue;
                           if ("cookie".equals(k) || "cookies".equals(k)) {
                               if (TextUtils.isEmpty(rs.cookie)) rs.cookie = cleanCookie(v);
@@ -955,12 +1004,8 @@ jobs:
                   String u = url == null ? "" : url.toLowerCase(Locale.US);
                   int q = u.indexOf('?');
                   String path = q >= 0 ? u.substring(0, q) : u;
-                  if (path.contains(".mpd") || t.contains("dash") || t.contains("mpd")) {
-                      return MimeTypes.APPLICATION_MPD;
-                  }
-                  if (path.contains(".m3u8") || t.contains("hls") || t.contains("m3u8")) {
-                      return MimeTypes.APPLICATION_M3U8;
-                  }
+                  if (path.contains(".mpd") || t.contains("dash") || t.contains("mpd")) return MimeTypes.APPLICATION_MPD;
+                  if (path.contains(".m3u8") || t.contains("hls") || t.contains("m3u8")) return MimeTypes.APPLICATION_M3U8;
                   return "";
               }
 
@@ -1010,7 +1055,8 @@ jobs:
               private String httpGetText(String url, String ua) {
                   try {
                       Request.Builder b = new Request.Builder().url(url).get();
-                      if (!TextUtils.isEmpty(ua)) b.header("User-Agent", ua);
+                      String cleanUa = sanitizeHeaderValue(ua);
+                      if (!cleanUa.isEmpty()) b.header("User-Agent", cleanUa);
                       b.header("Accept", "application/json, text/plain, */*");
                       try (Response res = httpClient.newCall(b.build()).execute()) {
                           if (!res.isSuccessful() || res.body() == null) return null;
@@ -1060,10 +1106,7 @@ jobs:
                   String rawUrl = "";
                   for (String f : urlFields) {
                       String v = obj.optString(f, "").trim();
-                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) {
-                          rawUrl = v;
-                          break;
-                      }
+                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) { rawUrl = v; break; }
                   }
                   if (rawUrl.isEmpty()) return null;
 
@@ -1073,11 +1116,11 @@ jobs:
 
                   String topCookie = cleanCookie(obj.optString("cookie", obj.optString("cookies", obj.optString("hdnea", ""))));
                   if (!topCookie.isEmpty()) rs.cookie = topCookie;
-                  String topUa = obj.optString("user_agent", obj.optString("userAgent", obj.optString("ua", ""))).trim();
+                  String topUa = sanitizeHeaderValue(obj.optString("user_agent", obj.optString("userAgent", obj.optString("ua", ""))));
                   if (!topUa.isEmpty() && !"null".equalsIgnoreCase(topUa)) rs.userAgent = topUa;
-                  String topRef = obj.optString("referer", obj.optString("referrer", "")).trim();
+                  String topRef = sanitizeHeaderValue(obj.optString("referer", obj.optString("referrer", "")));
                   if (!topRef.isEmpty() && !"null".equalsIgnoreCase(topRef)) rs.referer = topRef;
-                  String topOrig = obj.optString("origin", "").trim();
+                  String topOrig = sanitizeHeaderValue(obj.optString("origin", ""));
                   if (!topOrig.isEmpty() && !"null".equalsIgnoreCase(topOrig)) rs.origin = topOrig;
 
                   parseHeadersObject(obj.optJSONObject("headers"), rs);
@@ -1093,120 +1136,157 @@ jobs:
                   return rs.url.startsWith("http") ? rs : null;
               }
 
-              private void addCandidateUnique(List<ResolvedStream> list, Set<String> seen, ResolvedStream rs) {
-                  if (rs == null || TextUtils.isEmpty(rs.url) || !rs.url.startsWith("http")) return;
-                  String sig = rs.url + "|" + rs.cookie + "|" + rs.clearKeys.size() + "|" + rs.licenseUrl;
-                  if (seen.add(sig)) list.add(rs);
+              private String firstNonEmpty(JSONObject obj, String... keys) {
+                  if (obj == null) return "";
+                  for (String k : keys) {
+                      String v = obj.optString(k, "").trim();
+                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) return v;
+                  }
+                  return "";
               }
 
-              private List<ResolvedStream> resolveCandidates(String id, int num, String name, boolean forceRefresh) {
-                  List<ResolvedStream> out = new ArrayList<>();
-                  Set<String> seen = new HashSet<>();
-                  String effectiveId = id == null ? "" : id.trim();
-                  String targetNormName = normalizeName(name);
-                  boolean looksJio = false;
-                  JSONObject match = null;
-
-                  JSONArray channels = getNpointChannels(forceRefresh);
-                  if (channels != null) {
+              private JSONObject findNpointMatch(JSONArray channels, String id, String targetNormName) {
+                  if (channels == null) return null;
+                  for (int i = 0; i < channels.length(); i++) {
+                      JSONObject c = channels.optJSONObject(i);
+                      if (c == null) continue;
+                      String cid = firstNonEmpty(c, "id", "channel_id", "chno", "tvg-id", "tvg_id");
+                      if (!id.isEmpty() && id.equals(cid)) return c;
+                  }
+                  if (!targetNormName.isEmpty()) {
                       for (int i = 0; i < channels.length(); i++) {
                           JSONObject c = channels.optJSONObject(i);
                           if (c == null) continue;
-                          String cid = firstNonEmpty(c, "id", "channel_id", "chno", "tvg-id", "tvg_id");
-                          if (!effectiveId.isEmpty() && effectiveId.equals(cid)) {
-                              match = c;
-                              break;
+                          String cn = normalizeName(firstNonEmpty(c, "name", "channel_name", "title"));
+                          if (!cn.isEmpty() && cn.equals(targetNormName)) return c;
+                      }
+                  }
+                  return null;
+              }
+
+              private void postCandidateOnMain(int seq, String id, int num, ResolvedStream rs) {
+                  mainHandler.post(() -> {
+                      if (seq != liveSessionSeq || !nativeLiveActive) return;
+                      for (ResolvedStream existing : activeCandidates) {
+                          if (existing.url.equals(rs.url) && existing.cookie.equals(rs.cookie) && existing.clearKeys.size() == rs.clearKeys.size()) {
+                              return;
                           }
                       }
-                      if (match == null && !targetNormName.isEmpty()) {
-                          for (int i = 0; i < channels.length(); i++) {
-                              JSONObject c = channels.optJSONObject(i);
-                              if (c == null) continue;
-                              String cn = normalizeName(firstNonEmpty(c, "name", "channel_name", "title"));
-                              if (!cn.isEmpty() && cn.equals(targetNormName)) {
-                                  match = c;
-                                  break;
+                      activeCandidates.add(rs);
+                      if (activeCandidates.size() == 1 || waitingForMoreCandidates) {
+                          waitingForMoreCandidates = false;
+                          playCandidate(seq, activeCandidates.size() - 1, id, num);
+                      }
+                  });
+              }
+
+              private void resolveCandidatesStreaming(int seq, String id, int num, String name, boolean forceRefresh) {
+                  String effectiveId = id == null ? "" : id.trim();
+                  String targetNormName = normalizeName(name);
+                  List<ResolvedStream> collected = Collections.synchronizedList(new ArrayList<>());
+                  AtomicBoolean foundDirectNonJio = new AtomicBoolean(false);
+                  boolean looksJio = true;
+
+                  JSONArray cachedNp = null;
+                  synchronized (npointLock) {
+                      if (!forceRefresh) cachedNp = npointChannelsCache;
+                  }
+                  if (cachedNp != null) {
+                      JSONObject match = findNpointMatch(cachedNp, effectiveId, targetNormName);
+                      if (match != null) {
+                          if (effectiveId.isEmpty()) effectiveId = firstNonEmpty(match, "id", "channel_id", "chno");
+                          String rawUrl = firstNonEmpty(match, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
+                          String lowUrl = rawUrl.toLowerCase(Locale.US);
+                          String catLow = firstNonEmpty(match, "cat", "category", "source", "provider").toLowerCase(Locale.US);
+                          looksJio = lowUrl.isEmpty() || lowUrl.contains("jio.com") || lowUrl.contains("jiotv")
+                                  || lowUrl.contains("plustvapi") || lowUrl.contains("geolive") || catLow.contains("jio");
+                          if (!looksJio && !rawUrl.isEmpty()) {
+                              ResolvedStream nrs = parseStreamJsonObject(match, "npoint", JIO_UA);
+                              if (nrs != null) {
+                                  foundDirectNonJio.set(true);
+                                  collected.add(nrs);
+                                  postCandidateOnMain(seq, effectiveId, num, nrs);
+                                  if (nrs.url.contains("sunnxt.com") && nrs.url.contains(".mpd") && nrs.url.contains("?")) {
+                                      ResolvedStream cleanSun = nrs.copyWith(false, true, "npoint-sunclean");
+                                      cleanSun.url = nrs.url.substring(0, nrs.url.indexOf('?'));
+                                      cleanSun.mimeType = MimeTypes.APPLICATION_MPD;
+                                      collected.add(cleanSun);
+                                      postCandidateOnMain(seq, effectiveId, num, cleanSun);
+                                  }
+                              }
+                          } else if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
+                              String wRaw = httpGetText(rawUrl, JIO_UA);
+                              String wJson = extractJsonObject(wRaw);
+                              if (wJson != null) {
+                                  try {
+                                      ResolvedStream wrs = parseStreamJsonObject(new JSONObject(wJson), "npoint-api", JIO_UA);
+                                      if (wrs != null) {
+                                          collected.add(wrs);
+                                          postCandidateOnMain(seq, effectiveId, num, wrs);
+                                      }
+                                  } catch (Exception ignored) {}
                               }
                           }
                       }
                   }
 
-                  if (match != null) {
-                      if (effectiveId.isEmpty()) {
-                          effectiveId = firstNonEmpty(match, "id", "channel_id", "chno");
-                      }
-                      String rawUrl = firstNonEmpty(match, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
-                      String lowUrl = rawUrl.toLowerCase(Locale.US);
-                      String catLow = firstNonEmpty(match, "cat", "category", "source", "provider").toLowerCase(Locale.US);
-                      looksJio = lowUrl.isEmpty() || lowUrl.contains("jio.com") || lowUrl.contains("jiotv")
-                              || lowUrl.contains("plustvapi") || lowUrl.contains("geolive") || catLow.contains("jio");
+                  if (seq != liveSessionSeq || !nativeLiveActive) return;
 
-                      if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
-                          String wRaw = httpGetText(rawUrl, JIO_UA);
-                          String wJson = extractJsonObject(wRaw);
-                          if (wJson != null) {
-                              try {
-                                  ResolvedStream wrs = parseStreamJsonObject(new JSONObject(wJson), "npoint-api", JIO_UA);
-                                  addCandidateUnique(out, seen, wrs);
-                              } catch (Exception ignored) {}
-                          }
-                      } else if (!rawUrl.isEmpty()) {
-                          ResolvedStream nrs = parseStreamJsonObject(match, "npoint", JIO_UA);
-                          if (nrs != null) {
-                              addCandidateUnique(out, seen, nrs);
-                              if (nrs.url.contains("sunnxt.com") && nrs.url.contains(".mpd") && nrs.url.contains("?")) {
-                                  ResolvedStream cleanSun = new ResolvedStream();
-                                  cleanSun.url = nrs.url.substring(0, nrs.url.indexOf('?'));
-                                  cleanSun.mimeType = MimeTypes.APPLICATION_MPD;
-                                  cleanSun.cookie = nrs.cookie;
-                                  cleanSun.userAgent = nrs.userAgent;
-                                  cleanSun.referer = nrs.referer;
-                                  cleanSun.origin = nrs.origin;
-                                  cleanSun.licenseUrl = nrs.licenseUrl;
-                                  cleanSun.source = "npoint-sunclean";
-                                  cleanSun.extraHeaders.putAll(nrs.extraHeaders);
-                                  cleanSun.clearKeys.putAll(nrs.clearKeys);
-                                  addCandidateUnique(out, seen, cleanSun);
-                              }
-                          }
-                      }
-                  } else {
-                      looksJio = !effectiveId.isEmpty();
-                  }
-
-                  if (looksJio && !effectiveId.isEmpty()) {
+                  if (!foundDirectNonJio.get() && looksJio && !effectiveId.isEmpty()) {
+                      CompletionService<ResolvedStream> cs = new ExecutorCompletionService<>(ioPool);
+                      int submitted = 0;
                       final String jioId = effectiveId;
-                      List<Future<ResolvedStream>> futures = new ArrayList<>();
+                      if (cachedNp == null) {
+                          submitted++;
+                          cs.submit(() -> {
+                              JSONArray np = getNpointChannels(forceRefresh);
+                              JSONObject m = findNpointMatch(np, jioId, targetNormName);
+                              if (m == null) return null;
+                              String rawUrl = firstNonEmpty(m, "mpd_url", "stream_url", "channel_url", "m3u8_url", "play_url", "ready_to_use_link", "url", "link");
+                              String lowUrl = rawUrl.toLowerCase(Locale.US);
+                              if (lowUrl.contains("plustvapi") || lowUrl.contains("geolive")) {
+                                  String wJson = extractJsonObject(httpGetText(rawUrl, JIO_UA));
+                                  return wJson != null ? parseStreamJsonObject(new JSONObject(wJson), "npoint-api", JIO_UA) : null;
+                              }
+                              if (!rawUrl.isEmpty() && !lowUrl.contains("jio.com") && !lowUrl.contains("jiotv")) {
+                                  return parseStreamJsonObject(m, "npoint", JIO_UA);
+                              }
+                              return null;
+                          });
+                      }
                       for (String apiBase : JIO_APIS) {
-                          final String host;
                           String tmpHost = "jio-api";
                           try { tmpHost = new URL(apiBase).getHost(); } catch (Exception ignored) {}
-                          host = tmpHost;
-                          futures.add(ioPool.submit(() -> {
+                          final String host = tmpHost;
+                          submitted++;
+                          cs.submit(() -> {
                               String raw = httpGetText(apiBase + URLEncoder.encode(jioId, "UTF-8"), JIO_UA);
                               String jStr = extractJsonObject(raw);
                               if (jStr == null) return null;
                               return parseStreamJsonObject(new JSONObject(jStr), host, JIO_UA);
-                          }));
+                          });
                       }
-                      List<ResolvedStream> jioResults = new ArrayList<>();
-                      for (Future<ResolvedStream> f : futures) {
+
+                      long deadline = System.currentTimeMillis() + 5500L;
+                      for (int i = 0; i < submitted; i++) {
+                          if (seq != liveSessionSeq || !nativeLiveActive) return;
+                          long remain = deadline - System.currentTimeMillis();
+                          if (remain <= 0L) break;
                           try {
-                              ResolvedStream r = f.get(6, TimeUnit.SECONDS);
-                              if (r != null) jioResults.add(r);
-                          } catch (Exception ignored) {
-                              f.cancel(true);
-                          }
-                      }
-                      for (ResolvedStream r : jioResults) {
-                          if (!TextUtils.isEmpty(r.cookie)) addCandidateUnique(out, seen, r);
-                      }
-                      for (ResolvedStream r : jioResults) {
-                          if (TextUtils.isEmpty(r.cookie)) addCandidateUnique(out, seen, r);
+                              Future<ResolvedStream> f = cs.poll(remain, TimeUnit.MILLISECONDS);
+                              if (f == null) break;
+                              ResolvedStream r = f.get();
+                              if (r != null) {
+                                  collected.add(r);
+                                  postCandidateOnMain(seq, effectiveId, num, r);
+                              }
+                          } catch (Exception ignored) {}
                       }
                   }
 
-                  if (!effectiveId.isEmpty() && out.isEmpty()) {
+                  if (seq != liveSessionSeq || !nativeLiveActive) return;
+
+                  if (collected.isEmpty() && !effectiveId.isEmpty()) {
                       try {
                           String resUrl = WORKER_URL + "/api/live/resolve/" + URLEncoder.encode(effectiveId, "UTF-8")
                                   + "?refresh=" + (forceRefresh ? "1" : "0") + "&t=" + System.currentTimeMillis();
@@ -1226,63 +1306,108 @@ jobs:
                                   parseHeadersObject(j.optJSONObject("headers"), wr);
                                   parseClearKeysFromObject(j, wr);
                                   wr.mimeType = detectMimeType(wr.url, j.optString("type", ""));
-                                  addCandidateUnique(out, seen, wr);
+                                  collected.add(wr);
+                                  postCandidateOnMain(seq, effectiveId, num, wr);
                               }
                           }
                       } catch (Exception ignored) {}
                   }
 
-                  return out;
-              }
-
-              private String firstNonEmpty(JSONObject obj, String... keys) {
-                  if (obj == null) return "";
-                  for (String k : keys) {
-                      String v = obj.optString(k, "").trim();
-                      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) return v;
+                  if (!collected.isEmpty() && !effectiveId.isEmpty()) {
+                      resolveCache.put(effectiveId, new CachedResolve(System.currentTimeMillis(), new ArrayList<>(collected)));
                   }
-                  return "";
+
+                  final String finalId = effectiveId;
+                  mainHandler.post(() -> {
+                      if (seq != liveSessionSeq || !nativeLiveActive) return;
+                      resolverDone = true;
+                      if (activeCandidates.isEmpty()) {
+                          notifyWebLiveState(
+                                  "error", finalId, num, "NO STREAM",
+                                  "No playable stream link returned for this channel.",
+                                  "id:" + finalId + " | npoint+jio empty", 0);
+                      } else if (waitingForMoreCandidates) {
+                          waitingForMoreCandidates = false;
+                          emitFinalError(finalId, num);
+                      }
+                  });
               }
 
               private void playCandidate(int seq, int idx, String id, int num) {
                   if (seq != liveSessionSeq || !nativeLiveActive || idx < 0 || idx >= activeCandidates.size()) return;
+                  ResolvedStream rs = activeCandidates.get(idx);
+                  String vk = rs.variantKey();
+                  if (!triedVariantKeys.add(vk)) {
+                      if (idx + 1 < activeCandidates.size()) {
+                          playCandidate(seq, idx + 1, id, num);
+                      } else if (!resolverDone) {
+                          waitingForMoreCandidates = true;
+                      } else {
+                          emitFinalError(id, num);
+                      }
+                      return;
+                  }
+
                   activeCandidateIdx = idx;
                   firstFrameRendered = false;
+                  readyAtMs = 0L;
                   releaseExoPlayer();
 
-                  final ResolvedStream rs = activeCandidates.get(idx);
                   final String host = extractHost(rs.url);
-
-                  Map<String, String> headers = new HashMap<>(rs.extraHeaders);
+                  Map<String, String> headers = new HashMap<>();
+                  for (Map.Entry<String, String> e : rs.extraHeaders.entrySet()) {
+                      String k = sanitizeHeaderValue(e.getKey());
+                      String v = sanitizeHeaderValue(e.getValue());
+                      if (!k.isEmpty() && !v.isEmpty()) headers.put(k, v);
+                  }
                   if (!TextUtils.isEmpty(rs.cookie)) headers.put("Cookie", rs.cookie);
                   if (!TextUtils.isEmpty(rs.referer)) headers.put("Referer", rs.referer);
                   if (!TextUtils.isEmpty(rs.origin)) headers.put("Origin", rs.origin);
                   headers.remove("User-Agent");
                   headers.remove("user-agent");
 
-                  OkHttpDataSource.Factory okFactory = new OkHttpDataSource.Factory(httpClient)
-                          .setUserAgent(TextUtils.isEmpty(rs.userAgent) ? JIO_UA : rs.userAgent)
-                          .setDefaultRequestProperties(headers);
+                  String cleanUa = sanitizeHeaderValue(TextUtils.isEmpty(rs.userAgent) ? JIO_UA : rs.userAgent);
+                  DataSource.Factory dsFactory;
+                  if (rs.useDefaultHttp) {
+                      dsFactory = new DefaultHttpDataSource.Factory()
+                              .setUserAgent(cleanUa)
+                              .setAllowCrossProtocolRedirects(true)
+                              .setConnectTimeoutMs(4500)
+                              .setReadTimeoutMs(7000)
+                              .setDefaultRequestProperties(headers);
+                  } else {
+                      dsFactory = new OkHttpDataSource.Factory(httpClient)
+                              .setUserAgent(cleanUa)
+                              .setDefaultRequestProperties(headers);
+                  }
 
-                  DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(okFactory);
-                  DefaultDrmSessionManager drmManager = buildClearKeyDrmManager(rs, okFactory);
+                  DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(dsFactory);
+                  DefaultDrmSessionManager drmManager = buildClearKeyDrmManager(rs, dsFactory);
                   if (drmManager != null) {
                       msFactory.setDrmSessionManagerProvider(unused -> drmManager);
                   }
 
                   DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                          .setBufferDurationsMs(4000, 15000, 1000, 2000)
+                          .setBufferDurationsMs(2000, 12000, 300, 1000)
+                          .setPrioritizeTimeOverSizeThresholds(true)
                           .build();
 
-                  exoPlayer = new ExoPlayer.Builder(this)
+                  DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+                          .setEnableDecoderFallback(true);
+
+                  exoPlayer = new ExoPlayer.Builder(this, renderersFactory)
                           .setLoadControl(loadControl)
                           .setMediaSourceFactory(msFactory)
                           .build();
 
-                  MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(rs.url);
-                  if (!TextUtils.isEmpty(rs.mimeType)) {
-                      itemBuilder.setMimeType(rs.mimeType);
-                  }
+                  MediaItem.Builder itemBuilder = new MediaItem.Builder()
+                          .setUri(rs.url)
+                          .setLiveConfiguration(
+                                  new MediaItem.LiveConfiguration.Builder()
+                                          .setTargetOffsetMs(4000L)
+                                          .setMaxPlaybackSpeed(1.04f)
+                                          .build());
+                  if (!TextUtils.isEmpty(rs.mimeType)) itemBuilder.setMimeType(rs.mimeType);
 
                   playerView.setPlayer(exoPlayer);
                   applyResizeMode(currentResizeMode);
@@ -1290,18 +1415,20 @@ jobs:
 
                   watchdogRunnable = () -> {
                       if (seq != liveSessionSeq || !nativeLiveActive || firstFrameRendered) return;
+                      String modeTag = (rs.useDefaultHttp ? "def" : "ok") + "/" + (rs.multiSession ? "ms1" : "ms0");
+                      String detail = host + " | src:" + rs.source + "(" + modeTag + ") | ck:" + ckDiag(rs.clearKeys)
+                              + " | cookieLen:" + (rs.cookie == null ? 0 : rs.cookie.length()) + " | TIMEOUT 5s";
                       handleCandidateFailure(seq, id, num, rs, "TIMEOUT",
-                              "Stream did not start within 9 seconds.",
-                              host + " | src:" + rs.source + " | ck:" + rs.clearKeys.size() + " | cookie:" + (TextUtils.isEmpty(rs.cookie) ? "no" : "yes"),
-                              0);
+                              "Stream did not start within 5 seconds.", detail, 0, false);
                   };
-                  mainHandler.postDelayed(watchdogRunnable, 9000);
+                  mainHandler.postDelayed(watchdogRunnable, 5000);
 
                   exoPlayer.addListener(new Player.Listener() {
                       @Override
                       public void onRenderedFirstFrame() {
                           if (seq != liveSessionSeq || !nativeLiveActive) return;
                           firstFrameRendered = true;
+                          if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
                           cancelLiveTimers();
                           notifyWebLiveState("playing", id, num, "", "", "", 0);
                       }
@@ -1309,11 +1436,10 @@ jobs:
                       @Override
                       public void onPlaybackStateChanged(int state) {
                           if (seq != liveSessionSeq || !nativeLiveActive) return;
-                          if (state == Player.STATE_BUFFERING && !firstFrameRendered) {
-                              notifyWebLiveState("buffering", id, num, "", "", "", 0);
-                          } else if (state == Player.STATE_BUFFERING && firstFrameRendered) {
+                          if (state == Player.STATE_BUFFERING) {
                               notifyWebLiveState("buffering", id, num, "", "", "", 0);
                           } else if (state == Player.STATE_READY) {
+                              if (readyAtMs == 0L) readyAtMs = System.currentTimeMillis();
                               if (firstFrameRendered) {
                                   cancelLiveTimers();
                                   notifyWebLiveState("playing", id, num, "", "", "", 0);
@@ -1327,7 +1453,7 @@ jobs:
                                           notifyWebLiveState("playing", id, num, "", "", "", 0);
                                       }
                                   };
-                                  mainHandler.postDelayed(readyFallbackRunnable, 2000);
+                                  mainHandler.postDelayed(readyFallbackRunnable, 1200);
                               }
                           }
                       }
@@ -1345,12 +1471,18 @@ jobs:
                           int httpCode = extractHttpCode(error);
                           String badge = httpCode >= 400 ? ("HTTP " + httpCode) : shortErrorBadge(error);
                           String msg = friendlyErrorMessage(httpCode, error);
+                          String causeStr = extractCauseSummary(error);
+                          String modeTag = (rs.useDefaultHttp ? "def" : "ok") + "/" + (rs.multiSession ? "ms1" : "ms0");
+                          long playedMs = readyAtMs > 0L ? (System.currentTimeMillis() - readyAtMs) : 0L;
                           String detail = host
-                                  + " | src:" + rs.source
-                                  + " | ck:" + rs.clearKeys.size()
-                                  + " | cookie:" + (TextUtils.isEmpty(rs.cookie) ? "no" : "yes")
-                                  + " | " + (error != null ? error.getErrorCodeName() : "ERR");
-                          handleCandidateFailure(seq, id, num, rs, badge, msg, detail, httpCode);
+                                  + " | src:" + rs.source + "(" + modeTag + ")"
+                                  + " | ck:" + ckDiag(rs.clearKeys)
+                                  + " | cookieLen:" + (rs.cookie == null ? 0 : rs.cookie.length())
+                                  + (playedMs > 0L ? (" | played:" + playedMs + "ms") : "")
+                                  + " | " + (error != null ? error.getErrorCodeName() : "ERR")
+                                  + (!causeStr.isEmpty() ? (" | cause:" + causeStr) : "");
+                          boolean fatalUrl = (httpCode == 404 || httpCode == 410);
+                          handleCandidateFailure(seq, id, num, rs, badge, msg, detail, httpCode, fatalUrl);
                       }
                   });
 
@@ -1359,17 +1491,71 @@ jobs:
                   exoPlayer.prepare();
               }
 
-              private void handleCandidateFailure(int seq, String id, int num, ResolvedStream failed, String badge, String msg, String detail, int httpCode) {
+              private void handleCandidateFailure(int seq, String id, int num, ResolvedStream failed, String badge, String msg, String detail, int httpCode, boolean fatalUrl) {
                   if (seq != liveSessionSeq || !nativeLiveActive) return;
+                  lastErrBadge = badge;
+                  lastErrMsg = msg;
+                  lastErrDetail = detail;
+                  lastErrHttpCode = httpCode;
+                  String modeTag = (failed.useDefaultHttp ? "def" : "ok") + "/" + (failed.multiSession ? "ms1" : "ms0");
+                  attemptTrail.add(failed.source + "(" + modeTag + "):" + badge);
+
+                  if (!fatalUrl && (!failed.clearKeys.isEmpty() || !TextUtils.isEmpty(failed.cookie))) {
+                      ResolvedStream alt = failed.copyWith(!failed.useDefaultHttp, !failed.multiSession, failed.source);
+                      if (!triedVariantKeys.contains(alt.variantKey())) {
+                          activeCandidates.add(activeCandidateIdx + 1, alt);
+                      }
+                  }
+
                   if (activeCandidateIdx + 1 < activeCandidates.size()) {
                       playCandidate(seq, activeCandidateIdx + 1, id, num);
                       return;
                   }
-                  releaseExoPlayer();
-                  notifyWebLiveState("error", id, num, badge, msg, detail, httpCode);
+                  if (!resolverDone) {
+                      waitingForMoreCandidates = true;
+                      return;
+                  }
+                  emitFinalError(id, num);
               }
 
-              private DefaultDrmSessionManager buildClearKeyDrmManager(ResolvedStream rs, OkHttpDataSource.Factory okFactory) {
+              private void emitFinalError(String id, int num) {
+                  if (!TextUtils.isEmpty(id)) resolveCache.remove(id);
+                  releaseExoPlayer();
+                  String trail = TextUtils.join(" > ", attemptTrail);
+                  String fullDetail = lastErrDetail + (trail.isEmpty() ? "" : (" | tried:" + trail));
+                  if (fullDetail.length() > 360) fullDetail = fullDetail.substring(0, 360);
+                  notifyWebLiveState("error", id, num,
+                          lastErrBadge.isEmpty() ? "PLAY ERR" : lastErrBadge,
+                          lastErrMsg.isEmpty() ? "Unable to play this channel right now." : lastErrMsg,
+                          fullDetail, lastErrHttpCode);
+              }
+
+              private String extractCauseSummary(PlaybackException error) {
+                  if (error == null) return "";
+                  StringBuilder sb = new StringBuilder();
+                  Throwable cur = error.getCause();
+                  int depth = 0;
+                  while (cur != null && depth < 3) {
+                      if (sb.length() > 0) sb.append(" <- ");
+                      String cls = cur.getClass().getSimpleName();
+                      String m = cur.getMessage();
+                      sb.append(cls);
+                      if (m != null && !m.trim().isEmpty()) {
+                          String clean = m.replace("\r", " ").replace("\n", " ").trim();
+                          if (clean.length() > 70) clean = clean.substring(0, 70);
+                          sb.append(": ").append(clean);
+                      }
+                      cur = cur.getCause();
+                      depth++;
+                  }
+                  if (sb.length() == 0 && error.getMessage() != null && !error.getMessage().trim().isEmpty()) {
+                      String m = error.getMessage().replace("\r", " ").replace("\n", " ").trim();
+                      sb.append(m.length() > 80 ? m.substring(0, 80) : m);
+                  }
+                  return sb.toString();
+              }
+
+              private DefaultDrmSessionManager buildClearKeyDrmManager(ResolvedStream rs, DataSource.Factory dsFactory) {
                   try {
                       MediaDrmCallback callback = null;
                       if (!rs.clearKeys.isEmpty()) {
@@ -1391,12 +1577,12 @@ jobs:
                               callback = new LocalMediaDrmCallback(jwk.toString().getBytes(StandardCharsets.UTF_8));
                           }
                       } else if (!TextUtils.isEmpty(rs.licenseUrl)) {
-                          callback = new HttpMediaDrmCallback(rs.licenseUrl, okFactory);
+                          callback = new HttpMediaDrmCallback(rs.licenseUrl, dsFactory);
                       }
                       if (callback == null) return null;
                       return new DefaultDrmSessionManager.Builder()
                               .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
-                              .setMultiSession(true)
+                              .setMultiSession(rs.multiSession)
                               .build(callback);
                   } catch (Exception ignored) {
                       return null;
@@ -1471,6 +1657,7 @@ jobs:
                                   JSONObject ao = new JSONObject();
                                   ao.put("id", gi + ":" + ti);
                                   ao.put("lang", lang);
+                                  ao.put("label", f.label == null ? "" : f.label);
                                   audioArr.put(ao);
                               }
                           }
@@ -1491,7 +1678,6 @@ jobs:
               }
 
               private void applyVideoQuality(int targetHeight) {
-                  selectedVideoHeight = targetHeight;
                   if (exoPlayer == null) return;
                   TrackSelectionParameters.Builder b = exoPlayer.getTrackSelectionParameters().buildUpon()
                           .clearOverridesOfType(C.TRACK_TYPE_VIDEO);
@@ -1519,9 +1705,8 @@ jobs:
               }
 
               private void applyAudioTrack(String trackKey) {
-                  selectedAudioTrackKey = trackKey == null ? "" : trackKey;
-                  if (exoPlayer == null || selectedAudioTrackKey.isEmpty()) return;
-                  String[] parts = selectedAudioTrackKey.split(":");
+                  if (exoPlayer == null || trackKey == null || trackKey.isEmpty()) return;
+                  String[] parts = trackKey.split(":");
                   if (parts.length != 2) return;
                   try {
                       int gi = Integer.parseInt(parts[0]);
@@ -1579,21 +1764,16 @@ jobs:
                   super.onCreate(savedInstanceState);
                   requestWindowFeature(Window.FEATURE_NO_TITLE);
                   isTv = detectTvDevice();
-                  if (isTv) {
-                      setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                  } else {
-                      setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                  }
+                  setRequestedOrientation(isTv ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   applySystemUi();
                   requestTvAudio();
 
                   persistentDeviceId = getOrCreateDeviceId();
+                  ioPool.execute(() -> getNpointChannels(false));
 
                   rootLayout = new FrameLayout(this);
                   rootLayout.setBackgroundColor(Color.BLACK);
-
-                  // Native TextureView video sits BEHIND the transparent WebView
                   buildNativeVideoHost();
 
                   webView = new WebView(this);
@@ -1620,9 +1800,7 @@ jobs:
                       @Override
                       public void onPageFinished(WebView view, String url) {
                           super.onPageFinished(view, url);
-                          if (url != null && url.startsWith(BASE_URL)) {
-                              pageLoadedSuccessfully = true;
-                          }
+                          if (url != null && url.startsWith(BASE_URL)) pageLoadedSuccessfully = true;
                           requestTvAudio();
                           view.requestFocus();
                       }
@@ -1647,10 +1825,7 @@ jobs:
 
                       @Override
                       public void onShowCustomView(View view, CustomViewCallback callback) {
-                          if (customView != null) {
-                              callback.onCustomViewHidden();
-                              return;
-                          }
+                          if (customView != null) { callback.onCustomViewHidden(); return; }
                           customView = view;
                           customViewCallback = callback;
                           webView.setVisibility(View.GONE);
@@ -1743,10 +1918,7 @@ jobs:
               }
 
               private void handleTvBack() {
-                  if (customView != null) {
-                      chromeClient.onHideCustomView();
-                      return;
-                  }
+                  if (customView != null) { chromeClient.onHideCustomView(); return; }
                   if (webView != null) {
                       webView.evaluateJavascript(
                               "(function(){ return (typeof processBackAction === 'function') ? processBackAction() : 'NO_JS'; })()",
