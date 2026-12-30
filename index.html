@@ -3159,6 +3159,7 @@
     /* Fast, Clear Error Card (No Forced 5s Auto-Switch on Live TV) */
     function formatHttpMeaning(code) {
       if (code === 403) return "Blocked / Geo-blocked / Token expired (HTTP 403)";
+      if (code === 450) return "Blocked or stale stream URL (HTTP 450)";
       if (code === 404 || code === 410) return `Stream not found or expired (HTTP ${code})`;
       if (code === 401) return "Token rejected by server (HTTP 401)";
       if (code === 429) return "Too many requests to stream server (HTTP 429)";
@@ -3175,12 +3176,18 @@
       if (code === 1001) {
         const httpCode = Number(data[1] || 0);
         let detail = `Shaka 1001 / HTTP ${httpCode || "?"}`;
+        let bodyText = "";
         if (typeof data[2] === "string" && data[2].trim()) {
+          bodyText = data[2];
+        } else if (data[2] && (data[2] instanceof ArrayBuffer || ArrayBuffer.isView(data[2]))) {
+          try { bodyText = new TextDecoder().decode(data[2]); } catch (_) {}
+        }
+        if (bodyText && bodyText.trim()) {
           try {
-            const parsed = JSON.parse(data[2]);
+            const parsed = JSON.parse(bodyText);
             if (parsed && parsed.detail) detail = String(parsed.detail);
           } catch (_) {
-            const snippet = data[2].replace(/\s+/g, " ").trim().slice(0, 90);
+            const snippet = bodyText.replace(/\s+/g, " ").trim().slice(0, 110);
             if (snippet && !snippet.toLowerCase().startsWith("<!doctype")) detail = `${detail}: ${snippet}`;
           }
         }
@@ -3248,7 +3255,7 @@
 
     async function probeProxyDetailIfNeeded(cand, errInfo) {
       if (!cand || !cand.isProxy || !errInfo) return errInfo;
-      if (errInfo.httpCode >= 400 && errInfo.detail && !errInfo.detail.startsWith("Shaka ") && !errInfo.detail.endsWith(`HTTP ${errInfo.httpCode}`)) {
+      if (errInfo.httpCode >= 400 && errInfo.detail && errInfo.detail.startsWith("Upstream HTTP ")) {
         return errInfo;
       }
       try {
@@ -3293,7 +3300,7 @@
       errMsg.textContent = msg;
       errCountdown.textContent = badge;
       errCountdown.classList.remove("hidden");
-      const detailStr = parts.join(" | ").slice(0, 180);
+      const detailStr = parts.join(" | ").slice(0, 260);
       if (detailStr) {
         errDetail.textContent = detailStr;
         errDetail.classList.remove("hidden");
@@ -4176,14 +4183,17 @@
               } catch (_) {}
               const err = new Error(det);
               err.httpCode = res.status;
-              // FastAPI answered — do not retry another proxy to the same backend
               if (res.status === 400 || res.status === 404 || res.status === 503) throw err;
               lastErr = err;
               continue;
             }
             const data = await res.json();
             if (data && data.ok) {
-              liveResolveClientCache.set(idKey, { at: Date.now(), data });
+              if (!(data.is_jio && !data.jio_api_ok)) {
+                liveResolveClientCache.set(idKey, { at: Date.now(), data });
+              } else {
+                liveResolveClientCache.delete(idKey);
+              }
               return { data, cachedLocal: false };
             }
             throw new Error("Invalid resolve payload");
@@ -4232,14 +4242,16 @@
       const directUrl = String(resolved.direct_url || "").trim();
       const sType = String(resolved.type || "hls");
       const dashMs = (sType === "dash" || sType === "dash-clearkey") ? 7000 : 6500;
+      const jioPlaceholder = Boolean(resolved.is_jio && !resolved.jio_api_ok);
 
-      // No duplicate Azure proxy retries — at most one proxy route + one direct route
       if (resolved.prefer_proxy) {
-        pushCand(proxyUrl, sType, true, tunnelBase, proxyPath, dashMs);
-        pushCand(directUrl, sType, false, tunnelBase, "", 3500);
+        pushCand(proxyUrl, sType, true, tunnelBase, proxyPath, jioPlaceholder ? 4000 : dashMs);
+        if (!jioPlaceholder) {
+          pushCand(directUrl, sType, false, tunnelBase, "", 2500);
+        }
       } else {
         pushCand(directUrl, sType, false, tunnelBase, "", dashMs);
-        pushCand(proxyUrl, sType, true, tunnelBase, proxyPath, 6000);
+        pushCand(proxyUrl, sType, true, tunnelBase, proxyPath, 5500);
       }
       return list;
     }
@@ -4381,8 +4393,8 @@
             abr: { enabled: true },
             manifest: { retryParameters: { ...fastRetry, timeout: cand.isProxy ? 5000 : 3800 } },
             streaming: {
-              bufferingGoal: 4,
-              rebufferingGoal: 0.8,
+              bufferingGoal: 2.5,
+              rebufferingGoal: 0.5,
               lowLatencyMode: false,
               jumpLargeGaps: true,
               retryParameters: fastRetry
@@ -4443,15 +4455,18 @@
         if (failedCand && failedCand.isProxy && enrichedErr.badge !== "DRM ERROR" && enrichedErr.badge !== "KEY ERROR") {
           enrichedErr = await probeProxyDetailIfNeeded(failedCand, enrichedErr);
         }
-        // Keep the most informative error (proxy HTTP 403/502 beats secondary CORS error)
         if (!lastLiveErrInfo || (failedCand && failedCand.isProxy && enrichedErr.httpCode >= 400)) {
           lastLiveErrInfo = enrichedErr;
         }
         if (session !== playSessionId || isSystemStopped || launchOpen || offlineOpen) return;
 
-        // If ClearKey DRM itself is unsupported in browser, fail immediately (no fallback helps)
         if (enrichedErr.badge === "DRM ERROR") {
           await showChannelFailure(ch, enrichedErr);
+          return;
+        }
+
+        if (failedCand && failedCand.isProxy && (enrichedErr.httpCode === 450 || enrichedErr.httpCode === 404 || enrichedErr.httpCode === 410)) {
+          await showChannelFailure(ch, lastLiveErrInfo || enrichedErr);
           return;
         }
 
@@ -4463,7 +4478,6 @@
           return;
         }
 
-        // Only force-refresh token once if it was likely stale (NOT when backend just called Jio API and failed!)
         const resolveAgeMs = Date.now() - (activeLiveResolveAt || 0);
         const jioJustFailed = Boolean(activeLiveResolved && activeLiveResolved.is_jio && !activeLiveResolved.jio_api_ok && activeLiveResolved.jio_errors && activeLiveResolved.jio_errors.length);
         const maybeStaleToken = Boolean(activeLiveResolved && activeLiveResolved.is_jio && (resolveAgeMs > 15000 || (enrichedErr.httpCode === 403 && !jioJustFailed)));
@@ -4562,7 +4576,7 @@
           msg: (err && err.isTimeout)
             ? "Channel info API timed out (> 6.5s)."
             : (code ? formatHttpMeaning(code) : "Failed to fetch fresh stream link for this channel."),
-          detail: err && err.message ? String(err.message).slice(0, 120) : "Resolve failed",
+          detail: err && err.message ? String(err.message).slice(0, 140) : "Resolve failed",
           httpCode: code
         });
       }
