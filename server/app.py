@@ -2859,12 +2859,13 @@ def _rewrite_mpd_xml(xml_text: str, manifest_url: str, sid_enc: str, ticket: str
     dir_path = parsed.path if parsed.path.endswith("/") else (parsed.path.rsplit("/", 1)[0] + "/")
     manifest_dir = f"{parsed.scheme}://{parsed.netloc}{dir_path}" + (f"?{parsed.query}" if parsed.query else "")
 
-    def _repl_loc(m):
+        def _repl_loc(m):
         inner = html.unescape(m.group(2).strip())
         if not inner or inner.startswith("/api/live/"):
             return m.group(0)
         abs_u = urljoin(manifest_url, inner)
-        return f"{m.group(1)}{html.escape(f'/api/live/proxy?sid={sid_enc}&u={_b64u_encode(abs_u.encode(\"utf-8\"))}{tk_q}', quote=False)}{m.group(3)}"
+        proxied = f"/api/live/proxy?sid={sid_enc}&u={_b64u_encode(abs_u.encode('utf-8'))}{tk_q}"
+        return f"{m.group(1)}{html.escape(proxied, quote=False)}{m.group(3)}"
 
     def _repl_base(m):
         inner = html.unescape(m.group(2).strip())
